@@ -1,0 +1,188 @@
+// Entrypoint for the `extero` CLI: probe, run, status, timeline, summary, and mcp subcommands.
+// Outside face sitting over ExteroCore and ExteroSensors.
+
+import ExteroCore
+import ExteroSensors
+import Foundation
+
+let exteroVersion = "0.1.0"
+
+let args = Array(CommandLine.arguments.dropFirst())
+let store = TimelineStore()
+
+func printJSON<T: Encodable>(_ value: T) {
+    let encoder = TimelineStore.makeEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    if let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+}
+
+func flagValue(_ name: String) -> String? {
+    guard let idx = args.firstIndex(of: name), idx + 1 < args.count else { return nil }
+    return args[idx + 1]
+}
+
+func hasFlag(_ name: String) -> Bool {
+    args.contains(name)
+}
+
+func formatDuration(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds.rounded()))
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    if h > 0 { return String(format: "%dh %02dm", h, m) }
+    if m > 0 { return String(format: "%dm %02ds", m, s) }
+    return "\(s)s"
+}
+
+func formatTime(_ date: Date) -> String {
+    let fmt = DateFormatter()
+    fmt.dateFormat = "HH:mm:ss"
+    return fmt.string(from: date)
+}
+
+func printUsage() {
+    print("""
+    extero \(exteroVersion) — local-first physical sensing layer for macOS and AI agents
+
+    Usage:
+      extero probe [--json]                 Probe available hardware and OS sensors
+      extero run [--interval <sec>]         Run the headless sensing daemon
+      extero status [--json]                Print latest fused DesktopState
+      extero timeline [--date YYYY-MM-DD] [--json]
+      extero summary [--date YYYY-MM-DD] [--json]
+      extero mcp                            Run JSON-RPC 2.0 stdio MCP server
+      extero --version                      Print version
+    """)
+}
+
+let command = args.first ?? "help"
+let wantJSON = hasFlag("--json")
+
+switch command {
+case "--version", "-v", "version":
+    print("extero \(exteroVersion)")
+
+case "help", "--help", "-h":
+    printUsage()
+
+case "probe":
+    let hub = SensorHub(config: store.loadConfig())
+    let sample = hub.probeOnce(dwellSeconds: 0.6)
+    if wantJSON {
+        printJSON(sample)
+    } else {
+        print("Extero Sensor Probe")
+        print(String(repeating: "-", count: 56))
+        for health in sample.probeHealths {
+            let detail = health.detail.map { " (\($0))" } ?? ""
+            let label = health.kind.rawValue.padding(toLength: 10, withPad: " ", startingAt: 0)
+            let status = health.status.rawValue.padding(toLength: 18, withPad: " ", startingAt: 0)
+            print("  \(label) \(status)\(detail)")
+        }
+        print(String(repeating: "-", count: 56))
+        print("  app        \(sample.frontmostApp ?? "-")")
+        print("  displays   \(sample.displayCount) (external=\(sample.externalDisplay), mirror=\(sample.screenMirroring))")
+        print("  power      \(sample.onACPower ? "AC" : "Battery")")
+        print("  idle       \(String(format: "%.1fs", sample.idleSeconds))")
+        print("  mic/audio  micInUse=\(sample.micInUse) audioPlaying=\(sample.audioPlaying) airpods=\(sample.airpodsConnected)")
+        if let lid = sample.lidAngleDeg { print("  lidAngle   \(String(format: "%.1f deg", lid))") }
+        if let rms = sample.imuVibrationRMS { print("  imuRMS     \(String(format: "%.4f g", rms))") }
+        if let rssi = sample.bleRSSI { print("  bleRSSI    \(rssi) dBm") }
+    }
+
+case "run":
+    let interval = flagValue("--interval").flatMap(Double.init)
+    let runner = DaemonRunner(store: store, intervalOverride: interval)
+    withExtendedLifetime(runner) {
+        runner.run()
+    }
+
+case "status":
+    let state: DesktopState
+    if let saved = store.readState() {
+        state = saved
+    } else {
+        let hub = SensorHub(config: store.loadConfig())
+        var engine = StateFusionEngine()
+        state = engine.process(hub.probeOnce(dwellSeconds: 0.6)).0
+    }
+    if wantJSON {
+        printJSON(state)
+    } else {
+        print("presence   \(state.presence.rawValue)")
+        print("activity   \(state.activity.rawValue)")
+        print("posture    \(state.posture.rawValue)")
+        print("place      \(state.place.rawValue)")
+        print("meeting    \(state.inMeeting)")
+        print("confidence \(String(format: "%.0f%%", state.confidence * 100))")
+        print("app        \(state.frontmostApp ?? "-")")
+        if let lid = state.lidAngleDeg { print("lidAngle   \(String(format: "%.1f deg", lid))") }
+        if let rssi = state.bleRSSI { print("bleRSSI    \(rssi) dBm") }
+        print("probes     \(state.activeProbes.map(\.rawValue).joined(separator: ", "))")
+    }
+
+case "timeline":
+    let date = flagValue("--date") ?? TimelineStore.dateString(for: Date())
+    let day = store.loadDay(dateString: date)
+    if wantJSON {
+        struct Payload: Codable {
+            let date: String
+            let segments: [TimelineSegment]
+            let events: [StateEvent]
+        }
+        printJSON(Payload(date: date, segments: day.segments, events: day.events))
+    } else {
+        print("Timeline \(date)")
+        if day.segments.isEmpty && day.events.isEmpty {
+            print("  (no records)")
+        } else {
+            for seg in day.segments {
+                let app = seg.frontmostApp ?? "-"
+                print("  \(formatTime(seg.start))–\(formatTime(seg.end))  \(seg.presence.rawValue)/\(seg.activity.rawValue)  \(app)  (\(formatDuration(seg.durationSeconds)))")
+            }
+            if !day.events.isEmpty {
+                print("Events:")
+                for evt in day.events {
+                    let detail = evt.detail.map { " — \($0)" } ?? ""
+                    print("  \(formatTime(evt.timestamp))  \(evt.kind.rawValue)\(detail)")
+                }
+            }
+        }
+    }
+
+case "summary":
+    let date = flagValue("--date") ?? TimelineStore.dateString(for: Date())
+    let day = store.loadDay(dateString: date)
+    let probes = store.readState()?.activeProbes ?? []
+    let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
+    if wantJSON {
+        printJSON(summary)
+    } else {
+        print("Summary \(summary.date)")
+        print("  tracked      \(formatDuration(summary.totalTrackedSeconds))")
+        print("  effective    \(formatDuration(summary.effectiveSeconds))")
+        print("  flow         \(formatDuration(summary.flowSeconds)) (longest \(formatDuration(summary.longestFlowSeconds)))")
+        print("  reading      \(formatDuration(summary.readingSeconds))")
+        print("  meeting      \(formatDuration(summary.meetingSeconds))")
+        print("  distraction  \(formatDuration(summary.distractionSeconds))")
+        print("  away         \(formatDuration(summary.awaySeconds))")
+        print("  switches     \(summary.appSwitchCount)")
+        if !summary.topApps.isEmpty {
+            print("Top Apps:")
+            for item in summary.topApps {
+                print("  \(item.app.padding(toLength: 20, withPad: " ", startingAt: 0)) \(formatDuration(item.seconds))")
+            }
+        }
+    }
+
+case "mcp":
+    MCPServer.run(store: store, version: exteroVersion)
+
+default:
+    FileHandle.standardError.write(Data("Unknown command: \(command)\n".utf8))
+    printUsage()
+    exit(1)
+}

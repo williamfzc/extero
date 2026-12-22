@@ -1,0 +1,148 @@
+// Pure JSON-RPC 2.0 handler implementing Extero's Model Context Protocol (MCP) server tools.
+// Decoupled from stdio so CLI wiring stays minimal and protocol contracts are unit-testable.
+
+import Foundation
+
+public struct MCPHandler: Sendable {
+    public let store: TimelineStore
+    public let version: String
+
+    public init(store: TimelineStore, version: String = "0.1.0") {
+        self.store = store
+        self.version = version
+    }
+
+    public func handleLine(_ line: String) -> String? {
+        guard let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let method = object["method"] as? String else {
+            return makeError(id: NSNull(), code: -32700, message: "Parse error")
+        }
+
+        let id = object["id"]
+        let params = object["params"] as? [String: Any] ?? [:]
+
+        // Notifications have no id and expect no response.
+        if id == nil {
+            return nil
+        }
+
+        switch method {
+        case "initialize":
+            return makeResult(id: id!, result: [
+                "protocolVersion": "2024-11-05",
+                "capabilities": ["tools": [:] as [String: Any]],
+                "serverInfo": ["name": "extero", "version": version]
+            ])
+        case "ping":
+            return makeResult(id: id!, result: [:] as [String: Any])
+        case "tools/list":
+            return makeResult(id: id!, result: ["tools": Self.toolDefinitions()])
+        case "tools/call":
+            return handleToolCall(id: id!, params: params)
+        default:
+            return makeError(id: id!, code: -32601, message: "Method not found: \(method)")
+        }
+    }
+
+    private func handleToolCall(id: Any, params: [String: Any]) -> String {
+        guard let name = params["name"] as? String else {
+            return makeError(id: id, code: -32602, message: "Missing tool name")
+        }
+        let args = params["arguments"] as? [String: Any] ?? [:]
+        let today = TimelineStore.dateString(for: Date())
+        let date = (args["date"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? today
+
+        switch name {
+        case "extero_get_state":
+            guard let state = store.readState() else {
+                return toolText(id: id, text: "{\"error\":\"No state recorded yet. Run `extero run` or Extero.app.\"}")
+            }
+            return toolJSON(id: id, value: state)
+
+        case "extero_get_timeline":
+            let day = store.loadDay(dateString: date)
+            struct TimelinePayload: Codable {
+                let date: String
+                let segments: [TimelineSegment]
+                let events: [StateEvent]
+            }
+            return toolJSON(id: id, value: TimelinePayload(date: date, segments: day.segments, events: day.events))
+
+        case "extero_get_summary":
+            let day = store.loadDay(dateString: date)
+            let probes = store.readState()?.activeProbes ?? []
+            let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
+            return toolJSON(id: id, value: summary)
+
+        case "extero_list_events":
+            let limit = max(1, (args["limit"] as? Int) ?? 50)
+            let day = store.loadDay(dateString: date)
+            let slice = Array(day.events.suffix(limit))
+            return toolJSON(id: id, value: slice)
+
+        default:
+            return makeError(id: id, code: -32602, message: "Unknown tool: \(name)")
+        }
+    }
+
+    public static func toolDefinitions() -> [[String: Any]] {
+        let dateSchema: [String: Any] = ["type": "string", "description": "Local date in YYYY-MM-DD format (defaults to today)."]
+        return [
+            [
+                "name": "extero_get_state",
+                "description": "Return the latest fused DesktopState (presence, activity, posture, place, confidence, frontmostApp).",
+                "inputSchema": ["type": "object", "properties": [:] as [String: Any]]
+            ],
+            [
+                "name": "extero_get_timeline",
+                "description": "Return merged TimelineSegments and StateEvents for a date.",
+                "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
+            ],
+            [
+                "name": "extero_get_summary",
+                "description": "Return aggregated DaySummary metrics (effective, flow, reading, meeting, distraction, away, topApps).",
+                "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
+            ],
+            [
+                "name": "extero_list_events",
+                "description": "Return recent verified StateEvents for a date.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "date": dateSchema,
+                        "limit": ["type": "integer", "description": "Maximum number of trailing events (default 50)."]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    private func toolJSON<T: Encodable>(id: Any, value: T) -> String {
+        let encoder = TimelineStore.makeEncoder()
+        let text = (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return toolText(id: id, text: text)
+    }
+
+    private func toolText(id: Any, text: String) -> String {
+        makeResult(id: id, result: [
+            "content": [["type": "text", "text": text]]
+        ])
+    }
+
+    private func makeResult(id: Any, result: [String: Any]) -> String {
+        serialize(["jsonrpc": "2.0", "id": id, "result": result])
+    }
+
+    private func makeError(id: Any, code: Int, message: String) -> String {
+        serialize(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+    }
+
+    private func serialize(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let string = String(data: data, encoding: .utf8) else {
+            return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Serialization failed\"}}"
+        }
+        return string
+    }
+}

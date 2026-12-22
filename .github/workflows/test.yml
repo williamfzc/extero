@@ -1,0 +1,28 @@
+# Verify Swift build, unit tests, line budget, and CLI/MCP smoke checks on macOS.
+name: Test
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extero-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run build, tests, and line-budget check
+        run: make check
+      - name: Smoke-check CLI and MCP stdio
+        run: |
+          BIN="$(swift build --show-bin-path)"
+          "$BIN/extero" --version
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | "$BIN/extero" mcp
