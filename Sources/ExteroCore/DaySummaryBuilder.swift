@@ -1,4 +1,4 @@
-// Pure aggregator converting a day's merged segments and events into a structured DaySummary.
+// Pure aggregator converting a day's merged segments and events into a factual DaySummary.
 // Lives in ExteroCore and is shared by CLI, MCP, and menu bar UI.
 
 import Foundation
@@ -16,13 +16,11 @@ public struct AppDuration: Codable, Sendable, Equatable {
 public struct DaySummary: Codable, Sendable, Equatable {
     public var date: String
     public var totalTrackedSeconds: Double
-    public var effectiveSeconds: Double
-    public var flowSeconds: Double
-    public var readingSeconds: Double
-    public var meetingSeconds: Double
-    public var distractionSeconds: Double
+    public var activeSeconds: Double
+    public var idleSeconds: Double
     public var awaySeconds: Double
-    public var longestFlowSeconds: Double
+    public var micSeconds: Double
+    public var duplexAudioSeconds: Double
     public var appSwitchCount: Int
     public var topApps: [AppDuration]
     public var eventCounts: [String: Int]
@@ -31,13 +29,11 @@ public struct DaySummary: Codable, Sendable, Equatable {
     public init(
         date: String,
         totalTrackedSeconds: Double = 0,
-        effectiveSeconds: Double = 0,
-        flowSeconds: Double = 0,
-        readingSeconds: Double = 0,
-        meetingSeconds: Double = 0,
-        distractionSeconds: Double = 0,
+        activeSeconds: Double = 0,
+        idleSeconds: Double = 0,
         awaySeconds: Double = 0,
-        longestFlowSeconds: Double = 0,
+        micSeconds: Double = 0,
+        duplexAudioSeconds: Double = 0,
         appSwitchCount: Int = 0,
         topApps: [AppDuration] = [],
         eventCounts: [String: Int] = [:],
@@ -45,13 +41,11 @@ public struct DaySummary: Codable, Sendable, Equatable {
     ) {
         self.date = date
         self.totalTrackedSeconds = totalTrackedSeconds
-        self.effectiveSeconds = effectiveSeconds
-        self.flowSeconds = flowSeconds
-        self.readingSeconds = readingSeconds
-        self.meetingSeconds = meetingSeconds
-        self.distractionSeconds = distractionSeconds
+        self.activeSeconds = activeSeconds
+        self.idleSeconds = idleSeconds
         self.awaySeconds = awaySeconds
-        self.longestFlowSeconds = longestFlowSeconds
+        self.micSeconds = micSeconds
+        self.duplexAudioSeconds = duplexAudioSeconds
         self.appSwitchCount = appSwitchCount
         self.topApps = topApps
         self.eventCounts = eventCounts
@@ -67,13 +61,11 @@ public enum DaySummaryBuilder {
         activeProbes: [ProbeKind] = []
     ) -> DaySummary {
         var total = 0.0
-        var flow = 0.0
-        var reading = 0.0
-        var meeting = 0.0
-        var distraction = 0.0
+        var active = 0.0
+        var idle = 0.0
         var away = 0.0
-        var effective = 0.0
-        var longestFlow = 0.0
+        var mic = 0.0
+        var duplex = 0.0
         var appTotals: [String: Double] = [:]
         var appSwitches = 0
         var lastApp: String?
@@ -83,24 +75,19 @@ public enum DaySummaryBuilder {
             total += dur
 
             switch seg.presence {
-            case .activeDesk:
-                effective += dur
-                if seg.activity == .flow {
-                    flow += dur
-                    longestFlow = max(longestFlow, dur)
-                }
-            case .reading:
-                reading += dur
-                effective += dur
-            case .meeting:
-                meeting += dur
-                effective += dur
-            case .phoneDistraction:
-                distraction += dur
+            case .active:
+                active += dur
+            case .idle:
+                idle += dur
             case .away, .carrying:
                 away += dur
-            case .talkingNearby, .resting:
-                break
+            }
+
+            if seg.audioMode == .micInput || seg.audioMode == .duplex {
+                mic += dur
+            }
+            if seg.audioMode == .duplex {
+                duplex += dur
             }
 
             if seg.presence != .away && seg.presence != .carrying,
@@ -126,13 +113,11 @@ public enum DaySummaryBuilder {
         return DaySummary(
             date: date,
             totalTrackedSeconds: total,
-            effectiveSeconds: effective,
-            flowSeconds: flow,
-            readingSeconds: reading,
-            meetingSeconds: meeting,
-            distractionSeconds: distraction,
+            activeSeconds: active,
+            idleSeconds: idle,
             awaySeconds: away,
-            longestFlowSeconds: longestFlow,
+            micSeconds: mic,
+            duplexAudioSeconds: duplex,
             appSwitchCount: appSwitches,
             topApps: Array(topApps),
             eventCounts: eventCounts,

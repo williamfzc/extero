@@ -88,7 +88,10 @@ case "probe":
         print("  power      \(sample.onACPower ? "AC" : "Battery")")
         print("  idle       \(String(format: "%.1fs", sample.idleSeconds))")
         print("  mic/audio  micInUse=\(sample.micInUse) audioPlaying=\(sample.audioPlaying) airpods=\(sample.airpodsConnected)")
+        if !sample.micClients.isEmpty { print("  micClients \(sample.micClients.joined(separator: ", "))") }
+        if !sample.audioOutputClients.isEmpty { print("  audioOut   \(sample.audioOutputClients.joined(separator: ", "))") }
         if let lid = sample.lidAngleDeg { print("  lidAngle   \(String(format: "%.1f deg", lid))") }
+        if let lux = sample.ambientLight { print("  ambient    \(String(format: "%.1f lux", lux))") }
         if let rms = sample.imuVibrationRMS { print("  imuRMS     \(String(format: "%.4f g", rms))") }
         if let rssi = sample.bleRSSI { print("  bleRSSI    \(rssi) dBm") }
     }
@@ -113,13 +116,16 @@ case "status":
         printJSON(state)
     } else {
         print("presence   \(state.presence.rawValue)")
-        print("activity   \(state.activity.rawValue)")
+        print("audioMode  \(state.audioMode.rawValue)")
         print("posture    \(state.posture.rawValue)")
         print("place      \(state.place.rawValue)")
-        print("meeting    \(state.inMeeting)")
-        print("confidence \(String(format: "%.0f%%", state.confidence * 100))")
+        print("locked     \(state.screenLocked)")
+        print("idle       \(String(format: "%.1fs", state.idleSeconds))")
         print("app        \(state.frontmostApp ?? "-")")
+        if !state.micClients.isEmpty { print("micClients \(state.micClients.joined(separator: ", "))") }
         if let lid = state.lidAngleDeg { print("lidAngle   \(String(format: "%.1f deg", lid))") }
+        if let lux = state.ambientLight { print("ambient    \(String(format: "%.1f lux", lux))") }
+        if let rms = state.imuVibrationRMS { print("imuRMS     \(String(format: "%.4f g", rms))") }
         if let rssi = state.bleRSSI { print("bleRSSI    \(rssi) dBm") }
         print("probes     \(state.activeProbes.map(\.rawValue).joined(separator: ", "))")
     }
@@ -141,7 +147,8 @@ case "timeline":
         } else {
             for seg in day.segments {
                 let app = seg.frontmostApp ?? "-"
-                print("  \(formatTime(seg.start))–\(formatTime(seg.end))  \(seg.presence.rawValue)/\(seg.activity.rawValue)  \(app)  (\(formatDuration(seg.durationSeconds)))")
+                let mic = seg.micClients.isEmpty ? "" : " [mic: \(seg.micClients.joined(separator: ","))]"
+                print("  \(formatTime(seg.start))–\(formatTime(seg.end))  \(seg.presence.rawValue)/\(seg.audioMode.rawValue)  \(app)\(mic)  (\(formatDuration(seg.durationSeconds)))")
             }
             if !day.events.isEmpty {
                 print("Events:")
@@ -163,12 +170,11 @@ case "summary":
     } else {
         print("Summary \(summary.date)")
         print("  tracked      \(formatDuration(summary.totalTrackedSeconds))")
-        print("  effective    \(formatDuration(summary.effectiveSeconds))")
-        print("  flow         \(formatDuration(summary.flowSeconds)) (longest \(formatDuration(summary.longestFlowSeconds)))")
-        print("  reading      \(formatDuration(summary.readingSeconds))")
-        print("  meeting      \(formatDuration(summary.meetingSeconds))")
-        print("  distraction  \(formatDuration(summary.distractionSeconds))")
+        print("  active       \(formatDuration(summary.activeSeconds))")
+        print("  idle         \(formatDuration(summary.idleSeconds))")
         print("  away         \(formatDuration(summary.awaySeconds))")
+        print("  mic          \(formatDuration(summary.micSeconds))")
+        print("  duplex       \(formatDuration(summary.duplexAudioSeconds))")
         print("  switches     \(summary.appSwitchCount)")
         if !summary.topApps.isEmpty {
             print("Top Apps:")

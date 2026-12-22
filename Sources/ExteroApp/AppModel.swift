@@ -20,9 +20,10 @@ final class AppModel: ObservableObject {
     private let hub: SensorHub
     private var engine: StateFusionEngine
     private var timer: Timer?
+    private var sampleInterval: Double = 1.0
     private var activeSegment: TimelineSegment?
     private var lastPresence: PresenceState?
-    private var lastActivity: ActivityState?
+    private var lastAudioMode: AudioMode?
 
     init() {
         let store = TimelineStore()
@@ -40,7 +41,8 @@ final class AppModel: ObservableObject {
 
         hub.start()
         tick()
-        startTimer(interval: max(1.0, config.sampleIntervalSeconds))
+        sampleInterval = max(1.0, config.sampleIntervalSeconds)
+        startTimer(interval: sampleInterval)
     }
 
     func togglePause() {
@@ -90,9 +92,9 @@ final class AppModel: ObservableObject {
         let sample = hub.sample(now: now)
         let (nextState, events) = engine.process(sample)
 
-        if nextState.presence != lastPresence || nextState.activity != lastActivity {
+        if nextState.presence != lastPresence || nextState.audioMode != lastAudioMode {
             lastPresence = nextState.presence
-            lastActivity = nextState.activity
+            lastAudioMode = nextState.audioMode
             stateStartedAt = now
         }
 
@@ -125,25 +127,31 @@ final class AppModel: ObservableObject {
         if var seg = activeSegment {
             let sameDay = TimelineStore.dateString(for: seg.start) == TimelineStore.dateString(for: now)
             let sameShape = seg.presence == state.presence
-                && seg.activity == state.activity
+                && seg.audioMode == state.audioMode
                 && seg.place == state.place
                 && seg.frontmostApp == state.frontmostApp
-                && seg.inMeeting == state.inMeeting
+                && seg.bundleId == state.bundleId
+                && seg.micClients == state.micClients
             if sameDay && sameShape {
-                seg.end = now
+                seg.end = max(seg.end, now)
                 activeSegment = seg
                 return
+            }
+            if sameDay && now.timeIntervalSince(seg.end) <= max(5.0, sampleInterval * 3) {
+                seg.end = max(seg.end, now)
+                activeSegment = seg
             }
             flushActiveSegment()
         }
         activeSegment = TimelineSegment(
             start: now,
-            end: now.addingTimeInterval(1.0),
+            end: now.addingTimeInterval(sampleInterval),
             presence: state.presence,
-            activity: state.activity,
+            audioMode: state.audioMode,
             place: state.place,
             frontmostApp: state.frontmostApp,
-            inMeeting: state.inMeeting
+            bundleId: state.bundleId,
+            micClients: state.micClients
         )
     }
 
@@ -156,22 +164,16 @@ final class AppModel: ObservableObject {
     var stateLabel: String {
         if isPaused { return "Paused" }
         guard let state else { return "Starting" }
-        if state.presence == .activeDesk && state.activity == .flow { return "Flow" }
         switch state.presence {
-        case .activeDesk: return state.activity == .struggling ? "Struggling" : "At desk"
-        case .reading: return "Reading"
-        case .phoneDistraction: return "Phone"
-        case .talkingNearby: return "Talking"
-        case .resting: return "Resting"
-        case .meeting: return "Meeting"
+        case .active: return "Active"
+        case .idle: return "Idle"
         case .carrying: return "Carrying"
         case .away: return "Away"
         }
     }
 
     var needsAttention: Bool {
-        guard !isPaused, let state else { return false }
-        return state.presence == .phoneDistraction
+        !permissionWarnings.isEmpty
     }
 
     var permissionWarnings: [ProbeHealth] {

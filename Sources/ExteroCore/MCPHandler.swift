@@ -29,8 +29,11 @@ public struct MCPHandler: Sendable {
 
         switch method {
         case "initialize":
+            let requested = params["protocolVersion"] as? String ?? ""
+            let supported = ["2024-11-05", "2025-03-26", "2025-06-18"]
+            let negotiated = supported.contains(requested) ? requested : "2024-11-05"
             return makeResult(id: id!, result: [
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiated,
                 "capabilities": ["tools": [:] as [String: Any]],
                 "serverInfo": ["name": "extero", "version": version]
             ])
@@ -91,17 +94,17 @@ public struct MCPHandler: Sendable {
         return [
             [
                 "name": "extero_get_state",
-                "description": "Return the latest fused DesktopState (presence, activity, posture, place, confidence, frontmostApp).",
+                "description": "Return the latest factual DesktopState (presence, audioMode, posture, place, idleSeconds, micClients, sensor readings).",
                 "inputSchema": ["type": "object", "properties": [:] as [String: Any]]
             ],
             [
                 "name": "extero_get_timeline",
-                "description": "Return merged TimelineSegments and StateEvents for a date.",
+                "description": "Return merged factual TimelineSegments and StateEvents for a date.",
                 "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
             ],
             [
                 "name": "extero_get_summary",
-                "description": "Return aggregated DaySummary metrics (effective, flow, reading, meeting, distraction, away, topApps).",
+                "description": "Return aggregated DaySummary metrics (active, idle, away, mic, duplexAudio, appSwitchCount, topApps).",
                 "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
             ],
             [

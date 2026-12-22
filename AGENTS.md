@@ -10,9 +10,9 @@ Concept count and module count are budgets, not growth metrics.
 
 Extero has four domain primitives:
 - **Signal**: a normalized point-in-time snapshot from available probes (`SignalSample`).
-- **State**: the fused desktop presence, activity, posture, and place (`DesktopState`).
+- **State**: the factual desktop presence, audio mode, posture, place, and sensor evidence (`DesktopState`).
 - **Segment**: a contiguous interval of settled state (`TimelineSegment`).
-- **Event**: a verified state transition (`StateEvent`).
+- **Event**: a verified physical/system state transition (`StateEvent`).
 
 A new need extends one of these four or projects a view over them (such as `DaySummary`);
 it does not introduce a fifth noun without replacing an existing one.

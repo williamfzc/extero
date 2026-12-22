@@ -1,5 +1,5 @@
 // Minimalist 320px menu bar popover implementing DESIGN.md (Tearoom monochrome aesthetic).
-// Rest state is silent; amber is reserved strictly for phoneDistraction and permission cues.
+// Rest state is silent; amber is reserved strictly for permission cues.
 
 import AppKit
 import ExteroCore
@@ -74,8 +74,8 @@ struct PopoverView: View {
 
                 Spacer()
 
-                if let conf = model.state?.confidence {
-                    Text("\(Int((conf * 100).rounded()))%")
+                if let s = model.state {
+                    Text("\(s.activeProbes.count)/\(ProbeKind.allCases.count) probes")
                         .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(Theme.faint)
@@ -122,9 +122,9 @@ struct PopoverView: View {
             timelineBar
 
             HStack(spacing: 0) {
-                metricCell("Effective", formatCompact(model.summary.effectiveSeconds))
-                metricCell("Flow", formatCompact(model.summary.flowSeconds))
-                metricCell("Meeting", formatCompact(model.summary.meetingSeconds))
+                metricCell("Active", formatCompact(model.summary.activeSeconds))
+                metricCell("Idle", formatCompact(model.summary.idleSeconds))
+                metricCell("Mic", formatCompact(model.summary.micSeconds))
                 metricCell("Away", formatCompact(model.summary.awaySeconds))
             }
         }
@@ -165,7 +165,7 @@ struct PopoverView: View {
                         .foregroundStyle(Theme.faint)
                     Text(eventLabel(evt.kind))
                         .font(.system(size: 12))
-                        .foregroundStyle(evt.kind == .phoneDistraction ? Theme.warn : Theme.ink)
+                        .foregroundStyle(Theme.ink)
                     Spacer()
                     if let detail = evt.detail, !detail.isEmpty {
                         Text(detail)
@@ -224,7 +224,7 @@ struct PopoverView: View {
     private var dotColor: Color {
         if model.isPaused { return Theme.faint }
         if model.needsAttention { return Theme.warn }
-        if model.state?.presence == .activeDesk && model.state?.activity == .flow { return Theme.accent }
+        if model.state?.presence == .active { return Theme.accent }
         return model.state?.presence == .away ? Theme.faint : Theme.ink
     }
 
@@ -232,18 +232,26 @@ struct PopoverView: View {
         guard let s = model.state else { return [] }
         var items: [String] = []
         if s.place != .unknown { items.append(s.place.rawValue) }
+        if s.audioMode != .none {
+            let shortClient = s.micClients.first?.split(separator: ".").last.map(String.init)
+            if let shortClient, s.audioMode == .micInput || s.audioMode == .duplex {
+                items.append("\(s.audioMode.rawValue):\(shortClient)")
+            } else {
+                items.append(s.audioMode.rawValue)
+            }
+        }
         if s.posture != .unknown { items.append(s.posture.rawValue) }
         if let lid = s.lidAngleDeg { items.append(String(format: "%.0f°", lid)) }
+        if let lux = s.ambientLight { items.append(String(format: "%.0f lux", lux)) }
         if let rssi = s.bleRSSI { items.append("\(rssi) dBm") }
         return items
     }
 
     private func segmentColor(_ seg: TimelineSegment) -> Color {
         switch seg.presence {
-        case .activeDesk: return seg.activity == .flow ? Theme.accent : Theme.ink
-        case .reading, .meeting: return Theme.muted
-        case .phoneDistraction: return Theme.warn
-        case .away, .carrying, .talkingNearby, .resting: return Theme.surfaceSubtle
+        case .active: return Theme.accent
+        case .idle: return Theme.muted
+        case .away, .carrying: return Theme.surfaceSubtle
         }
     }
 
@@ -251,12 +259,11 @@ struct PopoverView: View {
         switch kind {
         case .userLeft: return "Left desk"
         case .userReturned: return "Returned"
-        case .flowStarted: return "Flow started"
-        case .flowEnded: return "Flow ended"
-        case .phoneDistraction: return "Phone distraction"
-        case .meetingStarted: return "Meeting started"
-        case .meetingEnded: return "Meeting ended"
         case .carryingStarted: return "Carrying"
+        case .micStarted: return "Mic started"
+        case .micEnded: return "Mic ended"
+        case .duplexAudioStarted: return "Duplex audio started"
+        case .duplexAudioEnded: return "Duplex audio ended"
         }
     }
 

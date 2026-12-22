@@ -1,18 +1,18 @@
 # Extero Architecture
 
-Extero is a local-first physical sensing layer for macOS and AI agents.
+Extero is a local-first physical sensing layer for macOS and AI agents. It records verifiable OS and hardware facts with raw evidence rather than speculative cognitive labels, leaving higher-level attribution to AI agents that hold task and calendar context.
 
 ## Data Flow
 
 ```text
 Probes (ExteroSensors)
-  Workspace · Input · Audio · SPU (LID/IMU/ALS) · AirPods Motion · BLE Proximity
+  Workspace · Input · Audio (device + process-level) · SPU (LID/IMU/ALS) · AirPods Motion · BLE Proximity
         │
         ▼  SignalSample (1 Hz, normalized, optional per probe)
 StateFusionEngine (ExteroCore — pure Swift, deterministic, zero OS imports)
         │
-        ├── DesktopState        (latest fused snapshot + confidence)
-        ├── [StateEvent]        (verified transitions with hysteresis)
+        ├── DesktopState        (factual state + raw sensor/audio evidence + activeProbes)
+        ├── [StateEvent]        (verified physical/system transitions with hysteresis)
         └── TimelineSegment     (merged contiguous intervals)
         │
         ▼
@@ -28,19 +28,12 @@ Outside Faces
   └── Extero.app          (Sources/ExteroApp minimalist menu bar UI)
 ```
 
-## Graceful Degradation & Confidence Model
+## Graceful Degradation & Evidence Model
 
-Devices are not always present together. `StateFusionEngine` never requires all probes:
-
-| Active probe group | Confidence contribution |
-| :--- | :--- |
-| Base Mac (`workspace` / `input`) | `0.45` |
-| Audio state (`audio`) | `+0.10` |
-| Physical sensors (`imu` or `lid`) | `+0.15` |
-| AirPods head posture (`airpods`) | `+0.15` |
-| Phone/Watch proximity (`ble`) | `+0.15` |
-
-Capped at `1.0`. Missing probes or denied permissions degrade confidence honestly without crashing.
+Devices and permissions are not always present together. `StateFusionEngine` never requires all probes and never emits a synthetic confidence score:
+- `activeProbes` and `probeHealths` honestly report which sensors are `active`, `idle`, `permissionRequired`, or `unavailable`.
+- Process-level CoreAudio (`kAudioHardwarePropertyProcessObjectList`) reports exact `micClients` and `audioOutputClients` bundle IDs so upstream agents can distinguish voice input (e.g., an IME) from duplex audio calls.
+- `DesktopState` preserves `idleSeconds`, `screenLocked`, `displayCount`, `onACPower`, `lidAngleDeg`, `ambientLight`, `imuVibrationRMS`, `bleRSSI`, and optional input cadence.
 
 ## Storage Contract (`$EXTERO_HOME`, default `~/.extero`)
 
@@ -55,17 +48,30 @@ Capped at `1.0`. Missing probes or denied permissions degrade confidence honestl
 ## Privacy Boundaries
 
 - **Zero camera capture** (no green LED).
-- **Zero microphone recording** (queries CoreAudio running state only; no orange LED).
+- **Zero microphone recording** (queries CoreAudio running state and client process metadata only; no orange LED).
 - **Zero keystroke content logging** (counts rate, backspace ratio, and app switches only).
 - **100% local-first** (no network calls, no cloud telemetry).
 - **Bundle-safe TCC checks**: `CMHeadphoneMotionManager` and `CBCentralManager` only start when the running process has the required `Info.plist` usage description key.
 
 ## MCP Server (`extero mcp`)
 
-Newline-delimited JSON-RPC 2.0 over stdio (`protocolVersion: 2024-11-05`). Diagnostics go strictly to `stderr`.
+Newline-delimited JSON-RPC 2.0 over stdio (negotiates `2024-11-05`, `2025-03-26`, or `2025-06-18`). Diagnostics go strictly to `stderr`.
+
+Example configuration:
+
+```json
+{
+  "mcpServers": {
+    "extero": {
+      "command": "/Applications/Extero.app/Contents/MacOS/extero",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 Tools:
-- `extero_get_state` — returns latest `DesktopState`.
+- `extero_get_state` — returns latest factual `DesktopState`.
 - `extero_get_timeline` (`date?: YYYY-MM-DD`) — returns merged `TimelineSegment`s and `StateEvent`s.
-- `extero_get_summary` (`date?: YYYY-MM-DD`) — returns aggregated `DaySummary`.
+- `extero_get_summary` (`date?: YYYY-MM-DD`) — returns aggregated `DaySummary` (`activeSeconds`, `idleSeconds`, `awaySeconds`, `micSeconds`, `duplexAudioSeconds`, `appSwitchCount`, `topApps`).
 - `extero_list_events` (`date?: YYYY-MM-DD`, `limit?: Int`) — returns recent `StateEvent`s.

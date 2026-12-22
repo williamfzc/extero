@@ -19,9 +19,7 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
     private let lock = NSLock()
     private var manager: IOHIDManager?
     private var lidDevice: IOHIDDevice?
-    private var accelBuffers: [[UInt8]] = []
-    private var gyroBuffers: [[UInt8]] = []
-    private var alsBuffers: [[UInt8]] = []
+    private var reportBuffers: [UnsafeMutableBufferPointer<UInt8>] = []
 
     private var accelSamples: [(Date, Double, Double, Double)] = []
     private var gyroSamples: [(Date, Double)] = []
@@ -114,14 +112,16 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
         let mgr = manager
         manager = nil
         lidDevice = nil
-        accelBuffers.removeAll()
-        gyroBuffers.removeAll()
-        alsBuffers.removeAll()
+        let buffers = reportBuffers
+        reportBuffers.removeAll()
         lock.unlock()
 
         if let mgr {
             IOHIDManagerUnscheduleFromRunLoop(mgr, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
             IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        for buf in buffers {
+            buf.deallocate()
         }
     }
 
@@ -137,22 +137,24 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
         let als = latestALS
         var hIMU = imuHealth
         var hLid = lidHealth
-        let hALS = alsHealth
+        var hALS = alsHealth
         lock.unlock()
 
         let lidAngle = lid.flatMap { Self.readLidAngle($0) }
         if lid != nil && lidAngle != nil {
             hLid = ProbeHealth(kind: .lid, status: .active, detail: String(format: "%.1f deg", lidAngle!))
         }
+        if let als {
+            hALS = ProbeHealth(kind: .als, status: .active, detail: String(format: "%.1f lux", als))
+        }
 
         var rms: Double?
         var peakImpact: Double?
         var carrying: Bool?
         if !accels.isEmpty {
-            let deviations = accels.map { sample -> Double in
-                let mag = sqrt(sample.1 * sample.1 + sample.2 * sample.2 + sample.3 * sample.3)
-                return abs(mag - 1.0)
-            }
+            let mags = accels.map { sqrt($0.1 * $0.1 + $0.2 * $0.2 + $0.3 * $0.3) }
+            let meanMag = mags.reduce(0.0, +) / Double(mags.count)
+            let deviations = mags.map { abs($0 - meanMag) }
             let sumSq = deviations.reduce(0.0) { $0 + $1 * $1 }
             let computedRMS = sqrt(sumSq / Double(deviations.count))
             let peak = deviations.max() ?? 0
@@ -177,7 +179,10 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
 
     private func registerCallback(device: IOHIDDevice, kind: SubKind) {
         let context = Unmanaged.passUnretained(self).toOpaque()
-        var buffer = [UInt8](repeating: 0, count: 64)
+        let maxIn = Self.intProperty(device, key: kIOHIDMaxInputReportSizeKey)
+        let size = max(64, maxIn > 0 ? maxIn : 64)
+        let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: size)
+        buffer.initialize(repeating: 0)
         let callback: IOHIDReportCallback
         switch kind {
         case .accel:
@@ -196,23 +201,19 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
             }
         case .als:
             callback = { context, _, _, _, _, report, length in
-                guard let context, length >= 8 else { return }
+                guard let context, length >= 44 else { return }
                 let probe = Unmanaged<SPUSensorProbe>.fromOpaque(context).takeUnretainedValue()
-                let raw = SPUSensorProbe.parseUInt32LE(report, offset: 4)
-                probe.setALS(Double(raw))
+                let raw = SPUSensorProbe.parseUInt32LE(report, offset: 40)
+                let lux = Double(Float(bitPattern: raw))
+                guard lux.isFinite && lux >= 0 && lux < 1_000_000 else { return }
+                probe.setALS(lux)
             }
         }
-        buffer.withUnsafeMutableBufferPointer { ptr in
-            if let base = ptr.baseAddress {
-                IOHIDDeviceRegisterInputReportCallback(device, base, ptr.count, callback, context)
-            }
+        if let base = buffer.baseAddress {
+            IOHIDDeviceRegisterInputReportCallback(device, base, buffer.count, callback, context)
         }
         lock.lock()
-        switch kind {
-        case .accel: accelBuffers.append(buffer)
-        case .gyro: gyroBuffers.append(buffer)
-        case .als: alsBuffers.append(buffer)
-        }
+        reportBuffers.append(buffer)
         lock.unlock()
     }
 

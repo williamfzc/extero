@@ -30,6 +30,7 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
     public func start() {
         lock.lock()
         guard observers.isEmpty else { lock.unlock(); return }
+        screenLocked = Self.isSessionLocked()
         lock.unlock()
 
         let dnc = DistributedNotificationCenter.default()
@@ -107,11 +108,14 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
         let onAC = Self.isOnACPower()
         let detail = AXIsProcessTrusted() ? "ax=granted" : "ax=optional"
 
+        let isLoginWindow = bundleId == "com.apple.loginwindow" || appName == "loginwindow"
+        let effectiveLocked = locked || Self.isSessionLocked() || isLoginWindow
+
         return WorkspaceReading(
             frontmostApp: appName,
             bundleId: bundleId,
             windowTitle: windowTitle,
-            screenLocked: locked,
+            screenLocked: effectiveLocked,
             displayCount: max(Int(displayCount), 0),
             externalDisplay: external,
             screenMirroring: mirroring,
@@ -134,6 +138,13 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
             return nil
         }
         return title.isEmpty ? nil : title
+    }
+
+    private static func isSessionLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
+        if let num = dict["CGSSessionScreenIsLocked"] as? NSNumber { return num.boolValue }
+        return false
     }
 
     private static func isOnACPower() -> Bool {

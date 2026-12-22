@@ -171,10 +171,11 @@ public struct TimelineStore: Sendable {
         for seg in sorted {
             if let last = merged.last,
                last.presence == seg.presence,
-               last.activity == seg.activity,
+               last.audioMode == seg.audioMode,
                last.place == seg.place,
                last.frontmostApp == seg.frontmostApp,
-               last.inMeeting == seg.inMeeting,
+               last.bundleId == seg.bundleId,
+               last.micClients == seg.micClients,
                seg.start.timeIntervalSince(last.end) <= maxGapSeconds
             {
                 var updated = last

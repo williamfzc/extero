@@ -100,14 +100,19 @@ final class DaemonRunner: @unchecked Sendable {
         if var seg = activeSegment {
             let sameDay = TimelineStore.dateString(for: seg.start) == TimelineStore.dateString(for: now)
             let sameShape = seg.presence == state.presence
-                && seg.activity == state.activity
+                && seg.audioMode == state.audioMode
                 && seg.place == state.place
                 && seg.frontmostApp == state.frontmostApp
-                && seg.inMeeting == state.inMeeting
+                && seg.bundleId == state.bundleId
+                && seg.micClients == state.micClients
             if sameDay && sameShape {
-                seg.end = now
+                seg.end = max(seg.end, now)
                 activeSegment = seg
                 return
+            }
+            if sameDay && now.timeIntervalSince(seg.end) <= max(5.0, interval * 3) {
+                seg.end = max(seg.end, now)
+                activeSegment = seg
             }
             flushActiveSegment()
         }
@@ -115,10 +120,11 @@ final class DaemonRunner: @unchecked Sendable {
             start: now,
             end: now.addingTimeInterval(interval),
             presence: state.presence,
-            activity: state.activity,
+            audioMode: state.audioMode,
             place: state.place,
             frontmostApp: state.frontmostApp,
-            inMeeting: state.inMeeting
+            bundleId: state.bundleId,
+            micClients: state.micClients
         )
     }
 

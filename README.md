@@ -3,16 +3,16 @@
   <p><strong>Local-first physical sensing layer for macOS and AI agents.</strong></p>
 </div>
 
-Extero turns the sensors already around your desk — Mac workspace, input cadence, CoreAudio meeting state, Apple Silicon SPU (`las` / `imu` / `als`), AirPods head posture, and BLE proximity — into calm, structured semantic context for you and your AI agents.
+Extero turns the sensors already around your desk — Mac workspace, input cadence, process-level CoreAudio state, Apple Silicon SPU (`las` / `imu` / `als`), AirPods head posture, and BLE proximity — into objective, structured context for you and your AI agents.
 
 No camera. No microphone recording. No keystroke content. Zero third-party dependencies.
 
 ## Four Primitives
 
 - **Signal** (`SignalSample`) — normalized 1 Hz reading from whichever probes are currently available.
-- **State** (`DesktopState`) — fused `presence`, `activity`, `posture`, `place`, and `confidence`.
+- **State** (`DesktopState`) — factual `presence` (`active`, `idle`, `away`, `carrying`), `audioMode` (`none`, `playback`, `micInput`, `duplex`), `posture`, `place`, process-level audio clients, and raw sensor readings.
 - **Segment** (`TimelineSegment`) — contiguous intervals written to `~/.extero/days/YYYY-MM-DD.jsonl`.
-- **Event** (`StateEvent`) — verified state transitions (`userLeft`, `userReturned`, `flowStarted`, `flowEnded`, `phoneDistraction`, `meetingStarted`, `meetingEnded`, `carryingStarted`).
+- **Event** (`StateEvent`) — verified physical/system transitions (`userLeft`, `userReturned`, `carryingStarted`, `micStarted`, `micEnded`, `duplexAudioStarted`, `duplexAudioEnded`).
 
 ## Quick Start
 
