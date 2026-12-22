@@ -91,6 +91,25 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(summaryText.contains("\"micSeconds\":300"))
         XCTAssertTrue(summaryText.contains("\"activeProbes\":[]"))
 
+        // extero_get_timeline with app filter
+        let filteredText = try callTool(handler, id: 7, name: "extero_get_timeline", args: ["date": date, "app": "cursor"])
+        XCTAssertTrue(filteredText.contains("Cursor"))
+        let emptyText = try callTool(handler, id: 8, name: "extero_get_timeline", args: ["date": date, "app": "nonexistent"])
+        XCTAssertTrue(emptyText.contains("\"segments\":[]"))
+
+        // extero_get_summary with days range and startDate/endDate validation
+        let rangeText = try callTool(handler, id: 11, name: "extero_get_summary", args: ["date": date, "days": 7])
+        XCTAssertTrue(rangeText.contains("\"daysCount\":7"))
+        XCTAssertTrue(rangeText.contains("\"trackedDays\":1"))
+        XCTAssertTrue(rangeText.contains("\"activeSeconds\":300"))
+
+        let spanText = try callTool(handler, id: 12, name: "extero_get_summary", args: ["startDate": date, "endDate": date])
+        XCTAssertTrue(spanText.contains("\"daysCount\":1"))
+        XCTAssertTrue(spanText.contains("\"activeSeconds\":300"))
+
+        let badSpan = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"extero_get_summary","arguments":{"startDate":"2026-12-25","endDate":"2026-12-20"}}}"#))
+        XCTAssertEqual((badSpan["error"] as? [String: Any])?["code"] as? Int, -32602)
+
         // extero_list_events
         let eventsText = try callTool(handler, id: 6, name: "extero_list_events", args: ["date": date, "limit": 10])
         XCTAssertTrue(eventsText.contains("micStarted"))

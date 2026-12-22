@@ -46,7 +46,7 @@ final class AppModel: ObservableObject {
         self.persistedSegments = day.segments
         self.persistedEvents = day.events
         self.segments = day.segments
-        self.recentEvents = Array(Self.filterDisplayEvents(day.events).suffix(5).reversed())
+        self.recentEvents = Array(DisplayFormatting.filterDisplayEvents(day.events).suffix(5).reversed())
         self.summary = DaySummaryBuilder.build(date: today, segments: day.segments, events: day.events)
         self.state = store.readState()
 
@@ -180,8 +180,12 @@ final class AppModel: ObservableObject {
             display = TimelineStore.mergeContiguous(display)
         }
         segments = display
-        recentEvents = Array(Self.filterDisplayEvents(persistedEvents).suffix(5).reversed())
+        recentEvents = Array(DisplayFormatting.filterDisplayEvents(persistedEvents).suffix(5).reversed())
         summary = DaySummaryBuilder.build(date: currentDay, segments: display, events: persistedEvents, activeProbes: activeProbes)
+    }
+
+    var liveTodaySnapshot: (date: String, segments: [TimelineSegment], events: [StateEvent]) {
+        (currentDay, segments, persistedEvents)
     }
 
     private static func fireWebhook(command: String, event: StateEvent) {
@@ -225,21 +229,14 @@ final class AppModel: ObservableObject {
 
     var probeSummaryTooltip: String {
         guard let s = state, !s.activeProbes.isEmpty else { return "暂无在线探针" }
-        let names = s.activeProbes.map(Self.probeDisplayName).joined(separator: "、")
-        return "在线探针：\(names)"
+        return "在线探针：" + s.activeProbes.map(DisplayFormatting.probeDisplayName).joined(separator: "、")
     }
 
     var contextCues: [String] {
         guard let s = state else { return [] }
         var items: [String] = []
-        switch s.audioMode {
-        case .duplex: items.append(s.micClients.first.map { "通话中 · \(Self.friendlyClientName($0))" } ?? "通话中")
-        case .micInput:
-            let first = s.micClients.first
-            let isIME = first.map { $0.lowercased().contains("inputmethod") || $0.lowercased().contains("dictation") } ?? false
-            items.append(first.map { "\(isIME ? "语音输入" : "正在用麦") · \(Self.friendlyClientName($0))" } ?? "正在用麦")
-        case .playback: items.append(s.audioOutputClients.first.map { "正在播放 · \(Self.friendlyClientName($0))" } ?? "正在播放")
-        case .none: break
+        if let cue = DisplayFormatting.audioCue(mode: s.audioMode, micClients: s.micClients, outputClients: s.audioOutputClients) {
+            items.append(cue)
         }
         let postureMap: [PostureState: String] = [.facing: "正对屏幕", .lookingDown: "低头", .turnedAway: "转头", .leaningBack: "后仰", .still: "头部静止", .notWorn: "未佩戴耳机"]
         if let label = postureMap[s.posture] { items.append(label) }
@@ -249,48 +246,7 @@ final class AppModel: ObservableObject {
     }
 
     func formatEventDetail(_ detail: String?) -> String? {
-        guard let detail, !detail.isEmpty else { return nil }
-        return detail.split(separator: ",").map { Self.friendlyClientName(String($0)) }.joined(separator: "、")
-    }
-
-    static func probeDisplayName(_ kind: ProbeKind) -> String {
-        switch kind {
-        case .workspace: "窗口"; case .input: "输入"; case .audio: "音频"; case .imu: "运动"
-        case .lid: "开合角"; case .als: "环境光"; case .airpods: "AirPods"; case .ble: "蓝牙"
-        }
-    }
-
-    static func friendlyClientName(_ bundleId: String) -> String {
-        let lower = bundleId.lowercased()
-        let known: [(String, String)] = [
-            ("lark.iron", "飞书会议"), ("com.electron.lark", "飞书"), ("doubaoime", "豆包语音"),
-            ("163music", "网易云音乐"), ("qqmusic", "QQ 音乐"), ("spotify", "Spotify"),
-            ("tencent.meeting", "腾讯会议"), ("zoom", "Zoom"), ("teams", "Teams"),
-            ("facetime", "FaceTime"), ("avconferenced", "FaceTime"), ("voicememos", "语音备忘录"), ("chrome", "Chrome")
-        ]
-        if let match = known.first(where: { lower.contains($0.0) }) { return match.1 }
-        let parts = bundleId.split(separator: ".").map(String.init)
-        guard let last = parts.last else { return bundleId }
-        return (["iron", "helper", "client", "mac", "app"].contains(last.lowercased()) && parts.count >= 2) ? "\(parts[parts.count - 2]).\(last)" : last
-    }
-
-    static func filterDisplayEvents(_ events: [StateEvent]) -> [StateEvent] {
-        let duplexTimes = Set(events.filter { $0.kind == .duplexAudioStarted || $0.kind == .duplexAudioEnded }.map(\.timestamp))
-        var hideNextMicEnd = false
-        return events.filter { evt in
-            if evt.kind == .micStarted {
-                let clients = (evt.detail ?? "").split(separator: ",").map { $0.lowercased() }
-                let hide = (!clients.isEmpty && clients.allSatisfy { $0.contains("inputmethod") || $0.contains("dictation") }) || duplexTimes.contains(evt.timestamp)
-                hideNextMicEnd = hide
-                return !hide
-            }
-            if evt.kind == .micEnded {
-                let hide = hideNextMicEnd || duplexTimes.contains(evt.timestamp)
-                hideNextMicEnd = false
-                return !hide
-            }
-            return true
-        }
+        DisplayFormatting.formatEventDetail(detail)
     }
 
     var permissionWarnings: [ProbeHealth] {

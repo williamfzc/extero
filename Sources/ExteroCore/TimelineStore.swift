@@ -125,6 +125,15 @@ public struct TimelineStore: Sendable {
         daysURL.appendingPathComponent("\(dateString).jsonl")
     }
 
+    public func listDates() -> [String] {
+        guard let names = try? fm.contentsOfDirectory(atPath: daysURL.path) else { return [] }
+        return names
+            .filter { $0.hasSuffix(".jsonl") }
+            .map { String($0.dropLast(6)) }
+            .filter { Self.isValidDateString($0) }
+            .sorted()
+    }
+
     public static func isValidDateString(_ value: String) -> Bool {
         let bytes = Array(value.utf8)
         guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return false }

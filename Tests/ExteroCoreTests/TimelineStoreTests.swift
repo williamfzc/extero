@@ -122,4 +122,45 @@ final class TimelineStoreTests: XCTestCase {
         let summary = DaySummaryBuilder.build(date: TimelineStore.dateString(for: t0), segments: segs, events: [])
         XCTAssertEqual(summary.topApps.map(\.app), ["Alpha", "Zed"])
     }
+
+    func testListDatesAndRangeSummaryAggregation() throws {
+        let store = try makeTempStore()
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let d1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 10))!
+        let d2 = cal.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 10))!
+        try store.append(segment: TimelineSegment(start: d1, end: d1.addingTimeInterval(600), presence: .active, audioMode: .none, frontmostApp: "Xcode"))
+        try store.append(segment: TimelineSegment(start: d2, end: d2.addingTimeInterval(300), presence: .active, audioMode: .duplex, frontmostApp: "Zoom"))
+        try store.append(segment: TimelineSegment(start: d2.addingTimeInterval(300), end: d2.addingTimeInterval(420), presence: .away, audioMode: .none, frontmostApp: "loginwindow"))
+        try store.append(event: StateEvent(timestamp: d2, kind: .duplexAudioStarted, detail: "us.zoom.xos"))
+
+        XCTAssertEqual(store.listDates(), ["2026-12-21", "2026-12-22"])
+        let dates = DaySummaryBuilder.datesBetween(start: "2026-12-21", end: "2026-12-23", calendar: cal)
+        XCTAssertEqual(dates, ["2026-12-21", "2026-12-22", "2026-12-23"])
+
+        let range = DaySummaryBuilder.buildRange(dates: dates, store: store)
+        XCTAssertEqual(range.daysCount, 3)
+        XCTAssertEqual(range.trackedDays, 2)
+        XCTAssertEqual(range.activeSeconds, 900, accuracy: 0.1)
+        XCTAssertEqual(range.duplexAudioSeconds, 300, accuracy: 0.1)
+        XCTAssertEqual(range.awaySeconds, 120, accuracy: 0.1)
+        XCTAssertEqual(range.topApps.first?.app, "Xcode")
+        XCTAssertEqual(range.eventCounts["duplexAudioStarted"], 1)
+    }
+
+    func testHourlyBreakdownSplitsCrossHourSegments() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 14, minute: 30))!
+        let end = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 15, minute: 20))!
+        let buckets = DaySummaryBuilder.hourlyBreakdown(segments: [
+            TimelineSegment(start: start, end: end, presence: .active, audioMode: .duplex, frontmostApp: "飞书")
+        ], calendar: cal)
+        XCTAssertEqual(buckets.count, 24)
+        XCTAssertEqual(buckets[14].activeSeconds, 1800, accuracy: 0.1)
+        XCTAssertEqual(buckets[14].duplexSeconds, 1800, accuracy: 0.1)
+        XCTAssertEqual(buckets[15].activeSeconds, 1200, accuracy: 0.1)
+        XCTAssertEqual(buckets[15].duplexSeconds, 1200, accuracy: 0.1)
+        XCTAssertEqual(buckets[13].activeSeconds, 0, accuracy: 0.1)
+    }
 }

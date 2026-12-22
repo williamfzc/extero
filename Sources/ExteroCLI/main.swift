@@ -65,8 +65,8 @@ func printUsage() {
       extero probe [--json]                 Probe available hardware and OS sensors
       extero run [--interval <sec>]         Run the headless sensing daemon
       extero status [--json]                Print latest fused DesktopState
-      extero timeline [--date YYYY-MM-DD] [--json]
-      extero summary [--date YYYY-MM-DD] [--json]
+      extero timeline [--date YYYY-MM-DD] [--app <name>] [--json]
+      extero summary [--date YYYY-MM-DD] [--days <N>] [--json]
       extero mcp                            Run JSON-RPC 2.0 stdio MCP server
       extero --version                      Print version
     """)
@@ -147,25 +147,30 @@ case "status":
 
 case "timeline":
     let date = resolveDateFlag()
+    let appFilter = flagValue("--app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let day = store.loadDay(dateString: date)
+    let segments = appFilter.isEmpty ? day.segments : day.segments.filter {
+        ($0.frontmostApp?.localizedCaseInsensitiveContains(appFilter) ?? false)
+            || ($0.bundleId?.localizedCaseInsensitiveContains(appFilter) ?? false)
+    }
     if wantJSON {
         struct Payload: Codable {
             let date: String
             let segments: [TimelineSegment]
             let events: [StateEvent]
         }
-        printJSON(Payload(date: date, segments: day.segments, events: day.events))
+        printJSON(Payload(date: date, segments: segments, events: day.events))
     } else {
-        print("Timeline \(date)")
-        if day.segments.isEmpty && day.events.isEmpty {
+        print("Timeline \(date)\(appFilter.isEmpty ? "" : " (app=\(appFilter))")")
+        if segments.isEmpty && day.events.isEmpty {
             print("  (no records)")
         } else {
-            for seg in day.segments {
+            for seg in segments {
                 let app = seg.frontmostApp ?? "-"
                 let mic = seg.micClients.isEmpty ? "" : " [mic: \(seg.micClients.joined(separator: ","))]"
                 print("  \(formatTime(seg.start))–\(formatTime(seg.end))  \(seg.presence.rawValue)/\(seg.audioMode.rawValue)  \(app)\(mic)  (\(formatDuration(seg.durationSeconds)))")
             }
-            if !day.events.isEmpty {
+            if appFilter.isEmpty && !day.events.isEmpty {
                 print("Events:")
                 for evt in day.events {
                     let detail = evt.detail.map { " — \($0)" } ?? ""
@@ -178,24 +183,56 @@ case "timeline":
 case "summary":
     let today = TimelineStore.dateString(for: Date())
     let date = resolveDateFlag()
-    let day = store.loadDay(dateString: date)
-    let probes = date == today ? (store.readState()?.activeProbes ?? []) : []
-    let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
-    if wantJSON {
-        printJSON(summary)
+    let days = flagValue("--days").flatMap(Int.init) ?? 1
+    if days >= 2 {
+        let anchor = DaySummaryBuilder.dateFromString(date) ?? Date()
+        let dates = DaySummaryBuilder.recentDates(endingAt: anchor, days: days)
+        let range = DaySummaryBuilder.buildRange(dates: dates, store: store)
+        if wantJSON {
+            printJSON(range)
+        } else {
+            print("Summary \(range.startDate) – \(range.endDate) (\(range.trackedDays)/\(range.daysCount) days tracked)")
+            print("  tracked      \(formatDuration(range.totalTrackedSeconds))")
+            print("  active       \(formatDuration(range.activeSeconds))")
+            print("  idle         \(formatDuration(range.idleSeconds))")
+            print("  away         \(formatDuration(range.awaySeconds))")
+            print("  mic          \(formatDuration(range.micSeconds))")
+            print("  duplex       \(formatDuration(range.duplexAudioSeconds))")
+            print("  switches     \(range.appSwitchCount)")
+            let activeDays = range.days.filter { $0.totalTrackedSeconds > 0 }
+            if !activeDays.isEmpty {
+                print("Days:")
+                for d in activeDays {
+                    print("  \(d.date)  active=\(formatDuration(d.activeSeconds))  duplex=\(formatDuration(d.duplexAudioSeconds))  away=\(formatDuration(d.awaySeconds))")
+                }
+            }
+            if !range.topApps.isEmpty {
+                print("Top Apps:")
+                for item in range.topApps {
+                    print("  \(item.app.padding(toLength: 20, withPad: " ", startingAt: 0)) \(formatDuration(item.seconds))")
+                }
+            }
+        }
     } else {
-        print("Summary \(summary.date)")
-        print("  tracked      \(formatDuration(summary.totalTrackedSeconds))")
-        print("  active       \(formatDuration(summary.activeSeconds))")
-        print("  idle         \(formatDuration(summary.idleSeconds))")
-        print("  away         \(formatDuration(summary.awaySeconds))")
-        print("  mic          \(formatDuration(summary.micSeconds))")
-        print("  duplex       \(formatDuration(summary.duplexAudioSeconds))")
-        print("  switches     \(summary.appSwitchCount)")
-        if !summary.topApps.isEmpty {
-            print("Top Apps:")
-            for item in summary.topApps {
-                print("  \(item.app.padding(toLength: 20, withPad: " ", startingAt: 0)) \(formatDuration(item.seconds))")
+        let day = store.loadDay(dateString: date)
+        let probes = date == today ? (store.readState()?.activeProbes ?? []) : []
+        let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
+        if wantJSON {
+            printJSON(summary)
+        } else {
+            print("Summary \(summary.date)")
+            print("  tracked      \(formatDuration(summary.totalTrackedSeconds))")
+            print("  active       \(formatDuration(summary.activeSeconds))")
+            print("  idle         \(formatDuration(summary.idleSeconds))")
+            print("  away         \(formatDuration(summary.awaySeconds))")
+            print("  mic          \(formatDuration(summary.micSeconds))")
+            print("  duplex       \(formatDuration(summary.duplexAudioSeconds))")
+            print("  switches     \(summary.appSwitchCount)")
+            if !summary.topApps.isEmpty {
+                print("Top Apps:")
+                for item in summary.topApps {
+                    print("  \(item.app.padding(toLength: 20, withPad: " ", startingAt: 0)) \(formatDuration(item.seconds))")
+                }
             }
         }
     }

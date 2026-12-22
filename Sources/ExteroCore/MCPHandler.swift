@@ -28,9 +28,7 @@ public struct MCPHandler: Sendable {
         let params = object["params"] as? [String: Any] ?? [:]
 
         // Notifications have no id and expect no response.
-        if id == nil {
-            return nil
-        }
+        if id == nil { return nil }
 
         switch method {
         case "initialize":
@@ -78,33 +76,56 @@ public struct MCPHandler: Sendable {
 
         case "extero_get_timeline":
             let day = store.loadDay(dateString: date)
+            let appFilter = (args["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let filteredSegments = appFilter.isEmpty ? day.segments : day.segments.filter {
+                ($0.frontmostApp?.localizedCaseInsensitiveContains(appFilter) ?? false)
+                    || ($0.bundleId?.localizedCaseInsensitiveContains(appFilter) ?? false)
+            }
             struct TimelinePayload: Codable {
                 let date: String
                 let segments: [TimelineSegment]
                 let events: [StateEvent]
             }
-            return toolJSON(id: id, value: TimelinePayload(date: date, segments: day.segments, events: day.events))
+            return toolJSON(id: id, value: TimelinePayload(date: date, segments: filteredSegments, events: day.events))
 
         case "extero_get_summary":
+            let startRaw = (args["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let endRaw = (args["endDate"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if startRaw != nil || endRaw != nil {
+                let start = startRaw ?? endRaw!
+                let end = endRaw ?? startRaw!
+                guard TimelineStore.isValidDateString(start), TimelineStore.isValidDateString(end) else {
+                    return makeError(id: id, code: -32602, message: "Invalid startDate/endDate format; expected YYYY-MM-DD")
+                }
+                let dates = DaySummaryBuilder.datesBetween(start: start, end: end)
+                guard !dates.isEmpty else {
+                    return makeError(id: id, code: -32602, message: "startDate must be on or before endDate")
+                }
+                return toolJSON(id: id, value: DaySummaryBuilder.buildRange(dates: dates, store: store))
+            }
+            if let days = Self.parseInt(args["days"]), days >= 2 {
+                let anchor = DaySummaryBuilder.dateFromString(date) ?? Date()
+                let dates = DaySummaryBuilder.recentDates(endingAt: anchor, days: days)
+                return toolJSON(id: id, value: DaySummaryBuilder.buildRange(dates: dates, store: store))
+            }
             let day = store.loadDay(dateString: date)
             let probes = date == today ? (store.readState()?.activeProbes ?? []) : []
             let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
             return toolJSON(id: id, value: summary)
 
         case "extero_list_events":
-            let limit: Int
-            if let num = args["limit"] as? NSNumber, String(cString: num.objCType) != "c" {
-                limit = max(1, num.intValue)
-            } else {
-                limit = 50
-            }
+            let limit = max(1, Self.parseInt(args["limit"]) ?? 50)
             let day = store.loadDay(dateString: date)
-            let slice = Array(day.events.suffix(limit))
-            return toolJSON(id: id, value: slice)
+            return toolJSON(id: id, value: Array(day.events.suffix(limit)))
 
         default:
             return makeError(id: id, code: -32602, message: "Unknown tool: \(name)")
         }
+    }
+
+    private static func parseInt(_ raw: Any?) -> Int? {
+        guard let num = raw as? NSNumber, String(cString: num.objCType) != "c" else { return nil }
+        return num.intValue
     }
 
     public static func toolDefinitions() -> [[String: Any]] {
@@ -117,13 +138,27 @@ public struct MCPHandler: Sendable {
             ],
             [
                 "name": "extero_get_timeline",
-                "description": "Return merged factual TimelineSegments and StateEvents for a date.",
-                "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
+                "description": "Return merged factual TimelineSegments and StateEvents for a date, optionally filtered by app name or bundle ID.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "date": dateSchema,
+                        "app": ["type": "string", "description": "Optional case-insensitive app name or bundle ID filter."]
+                    ]
+                ]
             ],
             [
                 "name": "extero_get_summary",
-                "description": "Return aggregated DaySummary metrics (active, idle, away, mic, duplexAudio, appSwitchCount, topApps).",
-                "inputSchema": ["type": "object", "properties": ["date": dateSchema]]
+                "description": "Return DaySummary for a single date, or RangeSummary when days (>=2) or startDate/endDate is provided.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "date": dateSchema,
+                        "days": ["type": "integer", "description": "Optional trailing day count (1-90) ending on date."],
+                        "startDate": ["type": "string", "description": "Optional inclusive range start YYYY-MM-DD."],
+                        "endDate": ["type": "string", "description": "Optional inclusive range end YYYY-MM-DD."]
+                    ]
+                ]
             ],
             [
                 "name": "extero_list_events",

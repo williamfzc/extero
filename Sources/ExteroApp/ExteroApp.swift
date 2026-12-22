@@ -1,5 +1,5 @@
 // Entrypoint for Extero.app, a minimalist macOS menu bar utility wrapping ExteroCore and ExteroSensors.
-// Uses MenuBarExtra (.window) with an adaptive monochrome popover.
+// Exposes MenuBarExtra (.window) plus an on-demand History & Drill-Down window.
 
 import SwiftUI
 
@@ -15,5 +15,10 @@ struct ExteroMenuBarApp: App {
                 .accessibilityLabel("Extero")
         }
         .menuBarExtraStyle(.window)
+
+        Window("Extero · 历史与下钻", id: "detail") {
+            DetailWindowView(model: model)
+        }
+        .defaultSize(width: 720, height: 560)
     }
 }
