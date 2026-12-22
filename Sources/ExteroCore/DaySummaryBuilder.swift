@@ -90,8 +90,9 @@ public enum DaySummaryBuilder {
                 duplex += dur
             }
 
-            if seg.presence != .away && seg.presence != .carrying,
-               let app = seg.frontmostApp, !app.isEmpty {
+            if seg.presence == .away || seg.presence == .carrying {
+                lastApp = nil
+            } else if let app = seg.frontmostApp, !app.isEmpty {
                 appTotals[app, default: 0] += dur
                 if let prev = lastApp, prev != app {
                     appSwitches += 1
@@ -102,7 +103,7 @@ public enum DaySummaryBuilder {
 
         let topApps = appTotals
             .map { AppDuration(app: $0.key, seconds: $0.value) }
-            .sorted { $0.seconds > $1.seconds }
+            .sorted { $0.seconds != $1.seconds ? $0.seconds > $1.seconds : $0.app < $1.app }
             .prefix(8)
 
         var eventCounts: [String: Int] = [:]

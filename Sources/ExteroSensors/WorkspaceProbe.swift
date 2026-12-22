@@ -26,6 +26,7 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
 
     public init() {}
+    deinit { stop() }
 
     public func start() {
         lock.lock()
@@ -57,7 +58,7 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
             forName: NSWorkspace.didWakeNotification,
             object: nil, queue: nil
         ) { [weak self] _ in
-            self?.setLocked(false)
+            self?.setLocked(Self.isSessionLocked())
         }
 
         lock.lock()
@@ -126,12 +127,15 @@ public final class WorkspaceProbe: SensorProbe, @unchecked Sendable {
 
     private static func focusedWindowTitle(pid: pid_t) -> String? {
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.2)
         var windowValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowValue) == .success,
-              let windowRef = windowValue else {
+              let windowRef = windowValue,
+              CFGetTypeID(windowRef) == AXUIElementGetTypeID() else {
             return nil
         }
-        let windowElement = windowRef as! AXUIElement
+        let windowElement = unsafeDowncast(windowRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(windowElement, 0.2)
         var titleValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(windowElement, kAXTitleAttribute as CFString, &titleValue) == .success,
               let title = titleValue as? String else {

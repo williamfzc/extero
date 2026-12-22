@@ -37,10 +37,24 @@ func formatDuration(_ seconds: Double) -> String {
     return "\(s)s"
 }
 
-func formatTime(_ date: Date) -> String {
+let timeFormatter: DateFormatter = {
     let fmt = DateFormatter()
     fmt.dateFormat = "HH:mm:ss"
-    return fmt.string(from: date)
+    return fmt
+}()
+
+func formatTime(_ date: Date) -> String {
+    timeFormatter.string(from: date)
+}
+
+func resolveDateFlag() -> String {
+    let today = TimelineStore.dateString(for: Date())
+    guard let raw = flagValue("--date") else { return today }
+    guard TimelineStore.isValidDateString(raw) else {
+        FileHandle.standardError.write(Data("Invalid --date value '\(raw)'; expected YYYY-MM-DD\n".utf8))
+        exit(1)
+    }
+    return raw
 }
 
 func printUsage() {
@@ -108,8 +122,9 @@ case "status":
     if let saved = store.readState() {
         state = saved
     } else {
-        let hub = SensorHub(config: store.loadConfig())
-        var engine = StateFusionEngine()
+        let config = store.loadConfig()
+        let hub = SensorHub(config: config)
+        var engine = StateFusionEngine(bleAwayRSSIThreshold: config.bleAwayRSSIThreshold)
         state = engine.process(hub.probeOnce(dwellSeconds: 0.6)).0
     }
     if wantJSON {
@@ -131,7 +146,7 @@ case "status":
     }
 
 case "timeline":
-    let date = flagValue("--date") ?? TimelineStore.dateString(for: Date())
+    let date = resolveDateFlag()
     let day = store.loadDay(dateString: date)
     if wantJSON {
         struct Payload: Codable {
@@ -161,9 +176,10 @@ case "timeline":
     }
 
 case "summary":
-    let date = flagValue("--date") ?? TimelineStore.dateString(for: Date())
+    let today = TimelineStore.dateString(for: Date())
+    let date = resolveDateFlag()
     let day = store.loadDay(dateString: date)
-    let probes = store.readState()?.activeProbes ?? []
+    let probes = date == today ? (store.readState()?.activeProbes ?? []) : []
     let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
     if wantJSON {
         printJSON(summary)

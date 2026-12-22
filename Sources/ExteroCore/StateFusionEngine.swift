@@ -13,6 +13,10 @@ public struct StateFusionEngine: Sendable {
     private var currentAudioMode: AudioMode = .none
     private var pendingAudioMode: AudioMode?
     private var pendingAudioTicks: Int = 0
+    private var committedMicClients: [String] = []
+    private var committedOutputClients: [String] = []
+    private var previousLocked: Bool = false
+    private var bleAwayLatched: Bool = false
     private var hasProcessedSample: Bool = false
 
     public init(bleAwayRSSIThreshold: Int = -80, debounceTicks: Int = 3) {
@@ -22,11 +26,17 @@ public struct StateFusionEngine: Sendable {
 
     public mutating func process(_ sample: SignalSample) -> (DesktopState, [StateEvent]) {
         let locked = isLockedOrLoginWindow(sample)
-        let rawPresence = inferPresence(sample, locked: locked)
-        let rawAudioMode = inferAudioMode(sample)
-        let isStrongInstant = locked || (sample.lidAngleDeg.map { $0 < 25 } ?? false)
+        let hasMic = sample.micInUse || !sample.micClients.isEmpty
+        let hasOut = sample.audioPlaying || !sample.audioOutputClients.isEmpty
         let sortedMicClients = sample.micClients.sorted()
         let sortedOutputClients = sample.audioOutputClients.sorted()
+
+        updateBLELatch(sample, hasMic: hasMic)
+        let rawPresence = inferPresence(sample, locked: locked, hasMic: hasMic, hasOut: hasOut)
+        let rawAudioMode = inferAudioMode(hasMic: hasMic, hasOut: hasOut)
+        let lidClosed = sample.lidAngleDeg.map { $0 < 25 } ?? false
+        let isStrongInstant = (rawPresence == .away && (locked || lidClosed))
+            || (previousLocked && !locked && rawPresence == .active)
         let micDetail = sortedMicClients.isEmpty ? nil : sortedMicClients.joined(separator: ",")
 
         var events: [StateEvent] = []
@@ -40,6 +50,7 @@ public struct StateFusionEngine: Sendable {
             currentAudioMode = rawAudioMode
             pendingAudioMode = nil
             pendingAudioTicks = 0
+            syncCommittedAudioClients(rawMic: sortedMicClients, rawOut: sortedOutputClients)
             if rawAudioMode == .micInput || rawAudioMode == .duplex {
                 events.append(StateEvent(timestamp: sample.timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
             }
@@ -78,7 +89,10 @@ public struct StateFusionEngine: Sendable {
                 pendingAudioMode = nil
                 pendingAudioTicks = 0
             }
+            syncCommittedAudioClients(rawMic: sortedMicClients, rawOut: sortedOutputClients)
         }
+
+        previousLocked = locked
 
         let state = DesktopState(
             timestamp: sample.timestamp,
@@ -93,8 +107,8 @@ public struct StateFusionEngine: Sendable {
             windowTitle: sample.windowTitle,
             displayCount: sample.displayCount,
             onACPower: sample.onACPower,
-            micClients: sortedMicClients,
-            audioOutputClients: sortedOutputClients,
+            micClients: committedMicClients,
+            audioOutputClients: committedOutputClients,
             keystrokesPerMin: sample.keystrokesPerMin,
             backspaceRatio: sample.backspaceRatio,
             appSwitchesPerMin: sample.appSwitchesPerMin,
@@ -106,6 +120,32 @@ public struct StateFusionEngine: Sendable {
             probeHealths: sample.probeHealths
         )
         return (state, events)
+    }
+
+    private mutating func updateBLELatch(_ sample: SignalSample, hasMic: Bool) {
+        if let rssi = sample.bleRSSI {
+            bleAwayLatched = rssi <= bleAwayRSSIThreshold
+        } else if sample.probeHealths.contains(where: { $0.kind == .ble && $0.detail == "Target out of range" }) {
+            // Keep existing bleAwayLatched without latching from unrelated lock/idle away states
+        }
+        if sample.idleSeconds < 15 || hasMic {
+            bleAwayLatched = false
+        }
+    }
+
+    private mutating func syncCommittedAudioClients(rawMic: [String], rawOut: [String]) {
+        let rampingDownMic = pendingAudioMode == AudioMode.none || pendingAudioMode == AudioMode.playback
+        let rampingDownOut = pendingAudioMode == AudioMode.none || pendingAudioMode == AudioMode.micInput
+        if currentAudioMode == .micInput || currentAudioMode == .duplex {
+            if !rawMic.isEmpty || !rampingDownMic { committedMicClients = rawMic }
+        } else {
+            committedMicClients = []
+        }
+        if currentAudioMode == .playback || currentAudioMode == .duplex {
+            if !rawOut.isEmpty || !rampingDownOut { committedOutputClients = rawOut }
+        } else {
+            committedOutputClients = []
+        }
     }
 
     private mutating func commitPresence(
@@ -159,22 +199,20 @@ public struct StateFusionEngine: Sendable {
         sample.screenLocked || sample.bundleId == "com.apple.loginwindow" || sample.frontmostApp == "loginwindow"
     }
 
-    private func inferPresence(_ sample: SignalSample, locked: Bool) -> PresenceState {
+    private func inferPresence(_ sample: SignalSample, locked: Bool, hasMic: Bool, hasOut: Bool) -> PresenceState {
         if sample.imuCarrying == true { return .carrying }
         if locked { return .away }
         if let lid = sample.lidAngleDeg, lid < 25 { return .away }
-        if let rssi = sample.bleRSSI, rssi <= bleAwayRSSIThreshold, sample.idleSeconds >= 15 { return .away }
+        if bleAwayLatched && sample.idleSeconds >= 15 && !hasMic { return .away }
         let vib = sample.imuVibrationRMS ?? 0
-        if sample.idleSeconds >= 120 && !sample.micInUse && !sample.audioPlaying && vib < 0.015 {
+        if sample.idleSeconds >= 120 && !hasMic && !hasOut && vib < 0.015 {
             return .away
         }
-        if sample.idleSeconds < 15 { return .active }
+        if sample.idleSeconds < 15 || hasMic { return .active }
         return .idle
     }
 
-    private func inferAudioMode(_ sample: SignalSample) -> AudioMode {
-        let hasMic = sample.micInUse || !sample.micClients.isEmpty
-        let hasOut = sample.audioPlaying || !sample.audioOutputClients.isEmpty
+    private func inferAudioMode(hasMic: Bool, hasOut: Bool) -> AudioMode {
         if hasMic && hasOut { return .duplex }
         if hasMic { return .micInput }
         if hasOut { return .playback }

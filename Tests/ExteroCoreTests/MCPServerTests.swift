@@ -13,6 +13,23 @@ final class MCPServerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let store = TimelineStore(homeURL: url)
+        let handler = MCPHandler(store: store, version: "0.1.0")
+
+        // Missing state returns MCP isError: true
+        let missingResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"extero_get_state","arguments":{}}}"#))
+        XCTAssertEqual((missingResp["result"] as? [String: Any])?["isError"] as? Bool, true)
+
+        // Invalid JSON -> -32700; missing method -> -32600 preserving id
+        let parseErr = try decode(handler.handleLine("{bad json"))
+        XCTAssertEqual((parseErr["error"] as? [String: Any])?["code"] as? Int, -32700)
+        let reqErr = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":42}"#))
+        XCTAssertEqual((reqErr["error"] as? [String: Any])?["code"] as? Int, -32600)
+        XCTAssertEqual(reqErr["id"] as? Int, 42)
+
+        // Invalid date (path traversal) -> -32602
+        let dateErr = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"extero_get_timeline","arguments":{"date":"../../etc/passwd"}}}"#))
+        XCTAssertEqual((dateErr["error"] as? [String: Any])?["code"] as? Int, -32602)
+
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let date = TimelineStore.dateString(for: t0)
 
@@ -43,18 +60,15 @@ final class MCPServerTests: XCTestCase {
         ))
         try store.append(event: StateEvent(timestamp: t0, kind: .micStarted, toPresence: .active, detail: "com.bytedance.inputmethod.doubaoime"))
 
-        let handler = MCPHandler(store: store, version: "0.1.0")
-
         // Notification returns nil
         XCTAssertNil(handler.handleLine(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
 
-        // Initialize negotiates supported protocol version and falls back otherwise
+        // Initialize negotiates supported protocol version and falls back to latest
         let initResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#))
-        let initResult = initResp["result"] as? [String: Any]
-        XCTAssertEqual(initResult?["protocolVersion"] as? String, "2025-03-26")
+        XCTAssertEqual((initResp["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-03-26")
 
         let fallbackResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":9,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#))
-        XCTAssertEqual((fallbackResp["result"] as? [String: Any])?["protocolVersion"] as? String, "2024-11-05")
+        XCTAssertEqual((fallbackResp["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-06-18")
 
         // tools/list
         let listResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#))
@@ -71,10 +85,11 @@ final class MCPServerTests: XCTestCase {
         let timelineText = try callTool(handler, id: 4, name: "extero_get_timeline", args: ["date": date])
         XCTAssertTrue(timelineText.contains("micStarted"))
 
-        // extero_get_summary
+        // extero_get_summary for historical date must NOT leak today's activeProbes
         let summaryText = try callTool(handler, id: 5, name: "extero_get_summary", args: ["date": date])
         XCTAssertTrue(summaryText.contains("\"activeSeconds\":300"))
         XCTAssertTrue(summaryText.contains("\"micSeconds\":300"))
+        XCTAssertTrue(summaryText.contains("\"activeProbes\":[]"))
 
         // extero_list_events
         let eventsText = try callTool(handler, id: 6, name: "extero_list_events", args: ["date": date, "limit": 10])

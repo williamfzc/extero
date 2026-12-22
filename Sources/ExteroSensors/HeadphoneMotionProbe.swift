@@ -10,15 +10,21 @@ public struct HeadphoneReading: Sendable {
     public let health: ProbeHealth
 }
 
-public final class HeadphoneMotionProbe: SensorProbe, @unchecked Sendable {
+public final class HeadphoneMotionProbe: NSObject, SensorProbe, CMHeadphoneMotionManagerDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var manager: CMHeadphoneMotionManager?
     private var latestPosture: PostureState?
+    private var lastMotionAt: Date?
     private var health = ProbeHealth(kind: .airpods, status: .unavailable, detail: "Not started")
 
-    public init() {}
+    public override init() { super.init() }
+    deinit { stop() }
 
     public func start() {
+        lock.lock()
+        guard manager == nil else { lock.unlock(); return }
+        lock.unlock()
+
         guard Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil else {
             lock.lock()
             health = ProbeHealth(
@@ -46,23 +52,25 @@ public final class HeadphoneMotionProbe: SensorProbe, @unchecked Sendable {
             return
         }
 
+        mgr.delegate = self
         let queue = OperationQueue()
         queue.name = "com.extero.headphone-motion"
         queue.maxConcurrentOperationCount = 1
+
+        lock.lock()
+        manager = mgr
+        health = ProbeHealth(kind: .airpods, status: .idle, detail: "Waiting for AirPods")
+        lock.unlock()
 
         mgr.startDeviceMotionUpdates(to: queue) { [weak self] motion, _ in
             guard let self, let motion else { return }
             let posture = Self.classify(motion)
             self.lock.lock()
             self.latestPosture = posture
+            self.lastMotionAt = Date()
             self.health = ProbeHealth(kind: .airpods, status: .active, detail: posture.rawValue)
             self.lock.unlock()
         }
-
-        lock.lock()
-        manager = mgr
-        health = ProbeHealth(kind: .airpods, status: .idle, detail: "Waiting for AirPods")
-        lock.unlock()
     }
 
     public func stop() {
@@ -70,14 +78,30 @@ public final class HeadphoneMotionProbe: SensorProbe, @unchecked Sendable {
         let mgr = manager
         manager = nil
         latestPosture = nil
+        lastMotionAt = nil
+        health = ProbeHealth(kind: .airpods, status: .unavailable, detail: "Not started")
         lock.unlock()
 
+        mgr?.delegate = nil
         mgr?.stopDeviceMotionUpdates()
+    }
+
+    public func headphoneMotionManagerDidDisconnect(_ manager: CMHeadphoneMotionManager) {
+        lock.lock()
+        latestPosture = nil
+        lastMotionAt = nil
+        health = ProbeHealth(kind: .airpods, status: .idle, detail: "Waiting for AirPods")
+        lock.unlock()
     }
 
     public func read() -> HeadphoneReading {
         lock.lock()
         defer { lock.unlock() }
+        if let last = lastMotionAt, Date().timeIntervalSince(last) > 5 {
+            latestPosture = nil
+            lastMotionAt = nil
+            health = ProbeHealth(kind: .airpods, status: .idle, detail: "Waiting for AirPods")
+        }
         return HeadphoneReading(posture: latestPosture, health: health)
     }
 

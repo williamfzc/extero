@@ -17,21 +17,26 @@ public struct SPUReading: Sendable {
 
 public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
     private let lock = NSLock()
+    private let ioLock = NSLock()
     private var manager: IOHIDManager?
     private var lidDevice: IOHIDDevice?
-    private var reportBuffers: [UnsafeMutableBufferPointer<UInt8>] = []
+    private var openedDevices: [(device: IOHIDDevice, buffer: UnsafeMutableBufferPointer<UInt8>?)] = []
 
     private var accelSamples: [(Date, Double, Double, Double)] = []
     private var gyroSamples: [(Date, Double)] = []
     private var latestALS: Double?
+    private var latestALSAt: Date?
 
     private var imuHealth = ProbeHealth(kind: .imu, status: .unavailable, detail: "Not started")
     private var lidHealth = ProbeHealth(kind: .lid, status: .unavailable, detail: "Not started")
     private var alsHealth = ProbeHealth(kind: .als, status: .unavailable, detail: "Not started")
 
     public init() {}
+    deinit { stop() }
 
     public func start() {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         lock.lock()
         guard manager == nil else { lock.unlock(); return }
         lock.unlock()
@@ -44,15 +49,11 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
             [kIOHIDPrimaryUsagePageKey as String: 0xFF00, kIOHIDPrimaryUsageKey as String: 4]
         ]
         IOHIDManagerSetDeviceMatchingMultiple(mgr, criteria as CFArray)
-        IOHIDManagerScheduleWithRunLoop(mgr, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(mgr, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 
         let openResult = IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
-        var foundLid = false
-        var foundIMU = false
-        var foundALS = false
-        var imuDenied = false
-        var lidDenied = false
-        var alsDenied = false
+        var foundLid = false, foundIMU = false, foundALS = false
+        var imuDenied = false, lidDenied = false, alsDenied = false
 
         if let deviceSet = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice> {
             for device in deviceSet {
@@ -63,89 +64,108 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
                 if usagePage == 0x0020 && usage == 0x008A {
                     if devOpen == kIOReturnSuccess {
                         foundLid = true
-                        lock.lock(); lidDevice = device; lock.unlock()
+                        lock.lock(); lidDevice = device; openedDevices.append((device, nil)); lock.unlock()
                     } else if devOpen == kIOReturnNotPermitted {
                         lidDenied = true
                     }
                 } else if usagePage == 0xFF00 && usage == 3 {
-                    if devOpen == kIOReturnSuccess {
-                        foundIMU = true
-                        registerCallback(device: device, kind: .accel)
-                    } else if devOpen == kIOReturnNotPermitted {
-                        imuDenied = true
-                    }
+                    if devOpen == kIOReturnSuccess { foundIMU = true; registerCallback(device: device, kind: .accel) }
+                    else if devOpen == kIOReturnNotPermitted { imuDenied = true }
                 } else if usagePage == 0xFF00 && usage == 9 {
-                    if devOpen == kIOReturnSuccess {
-                        foundIMU = true
-                        registerCallback(device: device, kind: .gyro)
-                    } else if devOpen == kIOReturnNotPermitted {
-                        imuDenied = true
-                    }
+                    if devOpen == kIOReturnSuccess { foundIMU = true; registerCallback(device: device, kind: .gyro) }
+                    else if devOpen == kIOReturnNotPermitted { imuDenied = true }
                 } else if usagePage == 0xFF00 && usage == 4 {
-                    if devOpen == kIOReturnSuccess {
-                        foundALS = true
-                        registerCallback(device: device, kind: .als)
-                    } else if devOpen == kIOReturnNotPermitted {
-                        alsDenied = true
-                    }
+                    if devOpen == kIOReturnSuccess { foundALS = true; registerCallback(device: device, kind: .als) }
+                    else if devOpen == kIOReturnNotPermitted { alsDenied = true }
                 }
             }
         }
 
+        let mgrDenied = openResult == kIOReturnNotPermitted
+        let openHint = mgrDenied ? "Input Monitoring denied" : "Device unavailable"
         lock.lock()
         manager = mgr
-        let openHint = openResult == kIOReturnNotPermitted ? "Input Monitoring denied" : "Device unavailable"
-        lidHealth = foundLid
-            ? ProbeHealth(kind: .lid, status: .active)
-            : ProbeHealth(kind: .lid, status: lidDenied ? .permissionRequired : .unavailable, detail: lidDenied ? "Permission required" : openHint)
-        imuHealth = foundIMU
-            ? ProbeHealth(kind: .imu, status: .active)
-            : ProbeHealth(kind: .imu, status: imuDenied ? .permissionRequired : .unavailable, detail: imuDenied ? "Permission required" : openHint)
-        alsHealth = foundALS
-            ? ProbeHealth(kind: .als, status: .active)
-            : ProbeHealth(kind: .als, status: alsDenied ? .permissionRequired : .unavailable, detail: alsDenied ? "Permission required" : openHint)
+        lidHealth = foundLid ? ProbeHealth(kind: .lid, status: .active)
+            : ProbeHealth(kind: .lid, status: (lidDenied || mgrDenied) ? .permissionRequired : .unavailable, detail: (lidDenied || mgrDenied) ? "Permission required" : openHint)
+        imuHealth = foundIMU ? ProbeHealth(kind: .imu, status: .active)
+            : ProbeHealth(kind: .imu, status: (imuDenied || mgrDenied) ? .permissionRequired : .unavailable, detail: (imuDenied || mgrDenied) ? "Permission required" : openHint)
+        alsHealth = foundALS ? ProbeHealth(kind: .als, status: .active)
+            : ProbeHealth(kind: .als, status: (alsDenied || mgrDenied) ? .permissionRequired : .unavailable, detail: (alsDenied || mgrDenied) ? "Permission required" : openHint)
         lock.unlock()
     }
 
     public func stop() {
+        ioLock.lock()
         lock.lock()
         let mgr = manager
+        let devs = openedDevices
         manager = nil
         lidDevice = nil
-        let buffers = reportBuffers
-        reportBuffers.removeAll()
+        openedDevices.removeAll()
+        accelSamples.removeAll()
+        gyroSamples.removeAll()
+        latestALS = nil
+        latestALSAt = nil
         lock.unlock()
+        ioLock.unlock()
 
-        if let mgr {
-            IOHIDManagerUnscheduleFromRunLoop(mgr, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-            IOHIDManagerClose(mgr, IOOptionBits(kIOHIDOptionsTypeNone))
+        guard mgr != nil || !devs.isEmpty else { return }
+        if Thread.isMainThread {
+            Self.closeHID(manager: mgr, devices: devs)
+        } else {
+            DispatchQueue.main.sync {
+                Self.closeHID(manager: mgr, devices: devs)
+            }
         }
-        for buf in buffers {
-            buf.deallocate()
+    }
+
+    private static func closeHID(
+        manager: IOHIDManager?,
+        devices: [(device: IOHIDDevice, buffer: UnsafeMutableBufferPointer<UInt8>?)]
+    ) {
+        for entry in devices {
+            if let buf = entry.buffer, let base = buf.baseAddress {
+                IOHIDDeviceRegisterInputReportCallback(entry.device, base, buf.count, nil, nil)
+            }
+            IOHIDDeviceClose(entry.device, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        if let manager {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        for entry in devices {
+            entry.buffer?.deallocate()
         }
     }
 
     public func read() -> SPUReading {
+        ioLock.lock()
+        let lid: IOHIDDevice?
         lock.lock()
-        let lid = lidDevice
+        lid = lidDevice
         let now = Date()
         let cutoff = now.addingTimeInterval(-1.5)
         accelSamples.removeAll { $0.0 < cutoff }
         gyroSamples.removeAll { $0.0 < cutoff }
         let accels = accelSamples
         let gyros = gyroSamples
-        let als = latestALS
+        let hadALS = latestALSAt != nil
+        let als: Double? = (latestALSAt.map { now.timeIntervalSince($0) <= 30 } ?? false) ? latestALS : nil
         var hIMU = imuHealth
         var hLid = lidHealth
         var hALS = alsHealth
         lock.unlock()
 
         let lidAngle = lid.flatMap { Self.readLidAngle($0) }
+        ioLock.unlock()
+
         if lid != nil && lidAngle != nil {
             hLid = ProbeHealth(kind: .lid, status: .active, detail: String(format: "%.1f deg", lidAngle!))
         }
         if let als {
             hALS = ProbeHealth(kind: .als, status: .active, detail: String(format: "%.1f lux", als))
+        } else if hadALS && hALS.status == .active {
+            hALS = ProbeHealth(kind: .als, status: .idle, detail: "Stale reading")
         }
 
         var rms: Double?
@@ -166,12 +186,8 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
         }
 
         return SPUReading(
-            imuVibrationRMS: rms,
-            imuPeakImpact: peakImpact,
-            imuCarrying: carrying,
-            lidAngleDeg: lidAngle,
-            ambientLight: als,
-            healths: [hIMU, hLid, hALS]
+            imuVibrationRMS: rms, imuPeakImpact: peakImpact, imuCarrying: carrying,
+            lidAngleDeg: lidAngle, ambientLight: als, healths: [hIMU, hLid, hALS]
         )
     }
 
@@ -189,8 +205,7 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
             callback = { context, _, _, _, _, report, length in
                 guard let context, length >= 18 else { return }
                 let probe = Unmanaged<SPUSensorProbe>.fromOpaque(context).takeUnretainedValue()
-                let xyz = SPUSensorProbe.parseVector(report: report, length: length)
-                probe.appendAccel(xyz)
+                probe.appendAccel(SPUSensorProbe.parseVector(report: report, length: length))
             }
         case .gyro:
             callback = { context, _, _, _, _, report, length in
@@ -213,7 +228,7 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
             IOHIDDeviceRegisterInputReportCallback(device, base, buffer.count, callback, context)
         }
         lock.lock()
-        reportBuffers.append(buffer)
+        openedDevices.append((device, buffer))
         lock.unlock()
     }
 
@@ -234,6 +249,7 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
     private func setALS(_ value: Double) {
         lock.lock()
         latestALS = value
+        latestALSAt = Date()
         lock.unlock()
     }
 
@@ -255,21 +271,15 @@ public final class SPUSensorProbe: SensorProbe, @unchecked Sendable {
     private static func parseVector(report: UnsafeMutablePointer<UInt8>, length: Int) -> (Double, Double, Double) {
         guard length >= 18 else { return (0, 0, 0) }
         let scale = 65536.0
-        let x = Double(parseInt32LE(report, offset: 6)) / scale
-        let y = Double(parseInt32LE(report, offset: 10)) / scale
-        let z = Double(parseInt32LE(report, offset: 14)) / scale
-        return (x, y, z)
-    }
-
-    private static func parseInt32LE(_ ptr: UnsafeMutablePointer<UInt8>, offset: Int) -> Int32 {
-        let u = parseUInt32LE(ptr, offset: offset)
-        return Int32(bitPattern: u)
+        return (
+            Double(Int32(bitPattern: parseUInt32LE(report, offset: 6))) / scale,
+            Double(Int32(bitPattern: parseUInt32LE(report, offset: 10))) / scale,
+            Double(Int32(bitPattern: parseUInt32LE(report, offset: 14))) / scale
+        )
     }
 
     private static func parseUInt32LE(_ ptr: UnsafeMutablePointer<UInt8>, offset: Int) -> UInt32 {
-        UInt32(ptr[offset])
-            | (UInt32(ptr[offset + 1]) << 8)
-            | (UInt32(ptr[offset + 2]) << 16)
-            | (UInt32(ptr[offset + 3]) << 24)
+        UInt32(ptr[offset]) | (UInt32(ptr[offset + 1]) << 8)
+            | (UInt32(ptr[offset + 2]) << 16) | (UInt32(ptr[offset + 3]) << 24)
     }
 }

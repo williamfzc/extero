@@ -77,7 +77,8 @@ public final class AudioMeetingProbe: SensorProbe, @unchecked Sendable {
 
         var inputs = Set<String>()
         var outputs = Set<String>()
-        for objectID in processIDs {
+        let actualCount = min(count, Int(size) / MemoryLayout<AudioObjectID>.size)
+        for objectID in processIDs.prefix(actualCount) {
             let inRunning = uint32Property(objectID: objectID, selector: kAudioProcessPropertyIsRunningInput) != 0
             let outRunning = uint32Property(objectID: objectID, selector: kAudioProcessPropertyIsRunningOutput) != 0
             guard inRunning || outRunning else { continue }

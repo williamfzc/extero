@@ -14,9 +14,14 @@ public struct MCPHandler: Sendable {
 
     public func handleLine(_ line: String) -> String? {
         guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let method = object["method"] as? String else {
+              let parsed = try? JSONSerialization.jsonObject(with: data) else {
             return makeError(id: NSNull(), code: -32700, message: "Parse error")
+        }
+        guard let object = parsed as? [String: Any] else {
+            return makeError(id: NSNull(), code: -32600, message: "Invalid Request")
+        }
+        guard let method = object["method"] as? String, !method.isEmpty else {
+            return makeError(id: object["id"] ?? NSNull(), code: -32600, message: "Invalid Request")
         }
 
         let id = object["id"]
@@ -31,7 +36,7 @@ public struct MCPHandler: Sendable {
         case "initialize":
             let requested = params["protocolVersion"] as? String ?? ""
             let supported = ["2024-11-05", "2025-03-26", "2025-06-18"]
-            let negotiated = supported.contains(requested) ? requested : "2024-11-05"
+            let negotiated = supported.contains(requested) ? requested : "2025-06-18"
             return makeResult(id: id!, result: [
                 "protocolVersion": negotiated,
                 "capabilities": ["tools": [:] as [String: Any]],
@@ -54,12 +59,20 @@ public struct MCPHandler: Sendable {
         }
         let args = params["arguments"] as? [String: Any] ?? [:]
         let today = TimelineStore.dateString(for: Date())
-        let date = (args["date"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? today
+        let date: String
+        if let rawDate = args["date"] as? String, !rawDate.isEmpty {
+            guard TimelineStore.isValidDateString(rawDate) else {
+                return makeError(id: id, code: -32602, message: "Invalid date format; expected YYYY-MM-DD")
+            }
+            date = rawDate
+        } else {
+            date = today
+        }
 
         switch name {
         case "extero_get_state":
             guard let state = store.readState() else {
-                return toolText(id: id, text: "{\"error\":\"No state recorded yet. Run `extero run` or Extero.app.\"}")
+                return toolText(id: id, text: "{\"error\":\"No state recorded yet. Run `extero run` or Extero.app.\"}", isError: true)
             }
             return toolJSON(id: id, value: state)
 
@@ -74,12 +87,17 @@ public struct MCPHandler: Sendable {
 
         case "extero_get_summary":
             let day = store.loadDay(dateString: date)
-            let probes = store.readState()?.activeProbes ?? []
+            let probes = date == today ? (store.readState()?.activeProbes ?? []) : []
             let summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events, activeProbes: probes)
             return toolJSON(id: id, value: summary)
 
         case "extero_list_events":
-            let limit = max(1, (args["limit"] as? Int) ?? 50)
+            let limit: Int
+            if let num = args["limit"] as? NSNumber, String(cString: num.objCType) != "c" {
+                limit = max(1, num.intValue)
+            } else {
+                limit = 50
+            }
             let day = store.loadDay(dateString: date)
             let slice = Array(day.events.suffix(limit))
             return toolJSON(id: id, value: slice)
@@ -127,10 +145,10 @@ public struct MCPHandler: Sendable {
         return toolText(id: id, text: text)
     }
 
-    private func toolText(id: Any, text: String) -> String {
-        makeResult(id: id, result: [
-            "content": [["type": "text", "text": text]]
-        ])
+    private func toolText(id: Any, text: String, isError: Bool = false) -> String {
+        var result: [String: Any] = ["content": [["type": "text", "text": text]]]
+        if isError { result["isError"] = true }
+        return makeResult(id: id, result: result)
     }
 
     private func makeResult(id: Any, result: [String: Any]) -> String {

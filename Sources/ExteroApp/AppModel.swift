@@ -17,40 +17,73 @@ final class AppModel: ObservableObject {
     @Published private(set) var stateStartedAt = Date()
 
     let store: TimelineStore
+    private let config: ExteroConfig
     private let hub: SensorHub
     private var engine: StateFusionEngine
+    private var tracker = SegmentTracker(checkpointSeconds: 30)
     private var timer: Timer?
-    private var sampleInterval: Double = 1.0
-    private var activeSegment: TimelineSegment?
+    private var sampleInterval: Double
+    private var currentDay: String
+    private var persistedSegments: [TimelineSegment] = []
+    private var persistedEvents: [StateEvent] = []
     private var lastPresence: PresenceState?
     private var lastAudioMode: AudioMode?
+    private var termObservers: [NSObjectProtocol] = []
+    private var didShutdown = false
 
     init() {
         let store = TimelineStore()
         self.store = store
         let config = store.loadConfig()
+        self.config = config
+        self.sampleInterval = max(1.0, config.sampleIntervalSeconds)
         self.hub = SensorHub(config: config)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: config.bleAwayRSSIThreshold)
 
         let today = TimelineStore.dateString(for: Date())
+        self.currentDay = today
         let day = store.loadDay(dateString: today)
+        self.persistedSegments = day.segments
+        self.persistedEvents = day.events
         self.segments = day.segments
         self.recentEvents = Array(day.events.suffix(5).reversed())
         self.summary = DaySummaryBuilder.build(date: today, segments: day.segments, events: day.events)
         self.state = store.readState()
 
+        signal(SIGPIPE, SIG_IGN)
+        installTerminationObservers()
         hub.start()
         tick()
-        sampleInterval = max(1.0, config.sampleIntervalSeconds)
         startTimer(interval: sampleInterval)
+    }
+
+    private func installTerminationObservers() {
+        let appObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shutdown() }
+        }
+        let powerObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shutdown() }
+        }
+        termObservers = [appObs, powerObs]
     }
 
     func togglePause() {
         isPaused.toggle()
         if isPaused {
-            flushActiveSegment()
+            timer?.invalidate()
+            timer = nil
+            flushSegment(at: Date())
+            hub.stop()
+            stateStartedAt = Date()
         } else {
+            stateStartedAt = Date()
+            hub.start()
             tick()
+            startTimer(interval: sampleInterval)
         }
     }
 
@@ -71,9 +104,16 @@ final class AppModel: ObservableObject {
     }
 
     func shutdown() {
+        guard !didShutdown else { return }
+        didShutdown = true
         timer?.invalidate()
         timer = nil
-        flushActiveSegment()
+        for obs in termObservers {
+            NotificationCenter.default.removeObserver(obs)
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        termObservers.removeAll()
+        flushSegment(at: Date())
         hub.stop()
     }
 
@@ -89,6 +129,7 @@ final class AppModel: ObservableObject {
     private func tick() {
         guard !isPaused else { return }
         let now = Date()
+        let today = TimelineStore.dateString(for: now)
         let sample = hub.sample(now: now)
         let (nextState, events) = engine.process(sample)
 
@@ -100,65 +141,84 @@ final class AppModel: ObservableObject {
 
         state = nextState
         try? store.writeState(nextState)
-        updateActiveSegment(state: nextState, at: now)
+
+        if let flushed = tracker.update(state: nextState, at: now, interval: sampleInterval) {
+            recordFlushedSegment(flushed)
+        }
+
+        if today != currentDay {
+            currentDay = today
+            let day = store.loadDay(dateString: today)
+            persistedSegments = day.segments
+            persistedEvents = day.events
+        }
 
         for event in events {
             try? store.append(event: event)
+            if TimelineStore.dateString(for: event.timestamp) == currentDay {
+                persistedEvents.append(event)
+            }
+            if let cmd = config.webhookCommand, !cmd.isEmpty {
+                Self.fireWebhook(command: cmd, event: event)
+            }
         }
 
-        let today = TimelineStore.dateString(for: now)
-        let day = store.loadDay(dateString: today)
-        var displaySegments = day.segments
-        if let seg = activeSegment {
-            displaySegments.append(seg)
-            displaySegments = TimelineStore.mergeContiguous(displaySegments)
+        refreshDisplayState(activeProbes: nextState.activeProbes)
+    }
+
+    private func flushSegment(at now: Date) {
+        if let flushed = tracker.flush(at: now, maxGap: max(5.0, sampleInterval * 3)) {
+            recordFlushedSegment(flushed)
+            refreshDisplayState(activeProbes: state?.activeProbes ?? [])
         }
-        segments = displaySegments
-        recentEvents = Array(day.events.suffix(5).reversed())
+    }
+
+    private func recordFlushedSegment(_ segment: TimelineSegment) {
+        try? store.append(segment: segment)
+        if TimelineStore.dateString(for: segment.start) == currentDay {
+            persistedSegments.append(segment)
+            persistedSegments = TimelineStore.mergeContiguous(persistedSegments)
+        }
+    }
+
+    private func refreshDisplayState(activeProbes: [ProbeKind]) {
+        var display = persistedSegments
+        if let seg = tracker.activeSegment, TimelineStore.dateString(for: seg.start) == currentDay {
+            display.append(seg)
+            display = TimelineStore.mergeContiguous(display)
+        }
+        segments = display
+        recentEvents = Array(persistedEvents.suffix(5).reversed())
         summary = DaySummaryBuilder.build(
-            date: today,
-            segments: displaySegments,
-            events: day.events,
-            activeProbes: nextState.activeProbes
+            date: currentDay,
+            segments: display,
+            events: persistedEvents,
+            activeProbes: activeProbes
         )
     }
 
-    private func updateActiveSegment(state: DesktopState, at now: Date) {
-        if var seg = activeSegment {
-            let sameDay = TimelineStore.dateString(for: seg.start) == TimelineStore.dateString(for: now)
-            let sameShape = seg.presence == state.presence
-                && seg.audioMode == state.audioMode
-                && seg.place == state.place
-                && seg.frontmostApp == state.frontmostApp
-                && seg.bundleId == state.bundleId
-                && seg.micClients == state.micClients
-            if sameDay && sameShape {
-                seg.end = max(seg.end, now)
-                activeSegment = seg
-                return
-            }
-            if sameDay && now.timeIntervalSince(seg.end) <= max(5.0, sampleInterval * 3) {
-                seg.end = max(seg.end, now)
-                activeSegment = seg
-            }
-            flushActiveSegment()
+    private static func fireWebhook(command: String, event: StateEvent) {
+        guard let data = try? TimelineStore.makeEncoder().encode(event) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            let stdin = Pipe()
+            process.standardInput = stdin
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            let timer = DispatchSource.makeTimerSource()
+            timer.schedule(deadline: .now() + 10)
+            timer.setEventHandler { if process.isRunning { process.terminate() } }
+            timer.resume()
+            defer { timer.cancel() }
+            do {
+                try process.run()
+                try stdin.fileHandleForWriting.write(contentsOf: data)
+                try stdin.fileHandleForWriting.close()
+                process.waitUntilExit()
+            } catch {}
         }
-        activeSegment = TimelineSegment(
-            start: now,
-            end: now.addingTimeInterval(sampleInterval),
-            presence: state.presence,
-            audioMode: state.audioMode,
-            place: state.place,
-            frontmostApp: state.frontmostApp,
-            bundleId: state.bundleId,
-            micClients: state.micClients
-        )
-    }
-
-    private func flushActiveSegment() {
-        guard let seg = activeSegment else { return }
-        activeSegment = nil
-        try? store.append(segment: seg)
     }
 
     var stateLabel: String {

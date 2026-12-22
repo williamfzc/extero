@@ -23,10 +23,19 @@ public final class InputActivityProbe: SensorProbe, @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var tapActive = false
+    private var started = false
 
     public init() {}
+    deinit { stop() }
 
     public func start() {
+        lock.lock()
+        started = true
+        lock.unlock()
+        tryStartEventTap()
+    }
+
+    private func tryStartEventTap() {
         guard AXIsProcessTrusted() else { return }
         lock.lock()
         guard eventTap == nil else { lock.unlock(); return }
@@ -40,8 +49,13 @@ public final class InputActivityProbe: SensorProbe, @unchecked Sendable {
             options: .listenOnly,
             eventsOfInterest: mask,
             callback: { _, type, event, refcon in
-                guard type == .keyDown, let refcon else { return Unmanaged.passUnretained(event) }
+                guard let refcon else { return Unmanaged.passUnretained(event) }
                 let probe = Unmanaged<InputActivityProbe>.fromOpaque(refcon).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    probe.reenableTap()
+                    return Unmanaged.passUnretained(event)
+                }
+                guard type == .keyDown else { return Unmanaged.passUnretained(event) }
                 let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
                 probe.recordKey(isBackspace: keyCode == 51)
                 return Unmanaged.passUnretained(event)
@@ -62,8 +76,18 @@ public final class InputActivityProbe: SensorProbe, @unchecked Sendable {
         lock.unlock()
     }
 
+    private func reenableTap() {
+        lock.lock()
+        let tap = eventTap
+        lock.unlock()
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
     public func stop() {
         lock.lock()
+        started = false
         let tap = eventTap
         let source = runLoopSource
         eventTap = nil
@@ -97,6 +121,13 @@ public final class InputActivityProbe: SensorProbe, @unchecked Sendable {
     }
 
     public func read(now: Date = Date(), frontmostBundleId: String?) -> InputReading {
+        lock.lock()
+        let shouldRetryTap = started && !tapActive
+        lock.unlock()
+        if shouldRetryTap && AXIsProcessTrusted() {
+            tryStartEventTap()
+        }
+
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .nullInputEventType)
         let safeIdle = idle.isFinite && idle >= 0 ? idle : 0
 

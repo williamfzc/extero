@@ -12,7 +12,7 @@ final class DaemonRunner: @unchecked Sendable {
     private let interval: Double
     private let hub: SensorHub
     private var engine: StateFusionEngine
-    private var activeSegment: TimelineSegment?
+    private var tracker = SegmentTracker(checkpointSeconds: 30)
     private var running = true
     private let lock = NSLock()
     private var signalSources: [DispatchSourceSignal] = []
@@ -30,7 +30,7 @@ final class DaemonRunner: @unchecked Sendable {
         installSignalHandlers()
         hub.start()
         defer {
-            flushActiveSegment()
+            flushActiveSegment(at: Date())
             hub.stop()
             signalSources.forEach { $0.cancel() }
         }
@@ -60,6 +60,7 @@ final class DaemonRunner: @unchecked Sendable {
     }
 
     private func installSignalHandlers() {
+        signal(SIGPIPE, SIG_IGN)
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -82,7 +83,9 @@ final class DaemonRunner: @unchecked Sendable {
             FileHandle.standardError.write(Data("extero: failed to write state.json: \(error)\n".utf8))
         }
 
-        updateActiveSegment(state: state, at: now)
+        if let flushed = tracker.update(state: state, at: now, interval: interval) {
+            persist(segment: flushed)
+        }
 
         for event in events {
             do {
@@ -96,43 +99,15 @@ final class DaemonRunner: @unchecked Sendable {
         }
     }
 
-    private func updateActiveSegment(state: DesktopState, at now: Date) {
-        if var seg = activeSegment {
-            let sameDay = TimelineStore.dateString(for: seg.start) == TimelineStore.dateString(for: now)
-            let sameShape = seg.presence == state.presence
-                && seg.audioMode == state.audioMode
-                && seg.place == state.place
-                && seg.frontmostApp == state.frontmostApp
-                && seg.bundleId == state.bundleId
-                && seg.micClients == state.micClients
-            if sameDay && sameShape {
-                seg.end = max(seg.end, now)
-                activeSegment = seg
-                return
-            }
-            if sameDay && now.timeIntervalSince(seg.end) <= max(5.0, interval * 3) {
-                seg.end = max(seg.end, now)
-                activeSegment = seg
-            }
-            flushActiveSegment()
+    private func flushActiveSegment(at now: Date) {
+        if let flushed = tracker.flush(at: now, maxGap: max(5.0, interval * 3)) {
+            persist(segment: flushed)
         }
-        activeSegment = TimelineSegment(
-            start: now,
-            end: now.addingTimeInterval(interval),
-            presence: state.presence,
-            audioMode: state.audioMode,
-            place: state.place,
-            frontmostApp: state.frontmostApp,
-            bundleId: state.bundleId,
-            micClients: state.micClients
-        )
     }
 
-    private func flushActiveSegment() {
-        guard let seg = activeSegment else { return }
-        activeSegment = nil
+    private func persist(segment: TimelineSegment) {
         do {
-            try store.append(segment: seg)
+            try store.append(segment: segment)
         } catch {
             FileHandle.standardError.write(Data("extero: failed to flush segment: \(error)\n".utf8))
         }
@@ -148,9 +123,14 @@ final class DaemonRunner: @unchecked Sendable {
             process.standardInput = stdin
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
+            let timer = DispatchSource.makeTimerSource()
+            timer.schedule(deadline: .now() + 10)
+            timer.setEventHandler { if process.isRunning { process.terminate() } }
+            timer.resume()
+            defer { timer.cancel() }
             do {
                 try process.run()
-                stdin.fileHandleForWriting.write(data)
+                try stdin.fileHandleForWriting.write(contentsOf: data)
                 try stdin.fileHandleForWriting.close()
                 process.waitUntilExit()
             } catch {

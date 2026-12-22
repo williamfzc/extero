@@ -132,22 +132,27 @@ struct PopoverView: View {
         .padding(.vertical, Theme.padV)
     }
 
+    private static let clockFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     private var timelineBar: some View {
-        GeometryReader { geo in
-            let total = max(1, model.summary.totalTrackedSeconds)
-            HStack(spacing: 1) {
-                if model.segments.isEmpty {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Theme.surfaceSubtle)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    ForEach(model.segments.suffix(60), id: \.id) { seg in
-                        let w = max(2, geo.size.width * CGFloat(seg.durationSeconds / total))
-                        Rectangle()
-                            .fill(segmentColor(seg))
-                            .frame(width: w)
-                    }
-                }
+        Canvas { context, size in
+            let visible = Array(model.segments.suffix(60))
+            let total = visible.reduce(0.0) { $0 + max(0, $1.durationSeconds) }
+            guard !visible.isEmpty, total > 0, size.width > 0 else {
+                let rect = CGRect(origin: .zero, size: size)
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Theme.surfaceSubtle))
+                return
+            }
+            var x: CGFloat = 0
+            for seg in visible {
+                let w = size.width * CGFloat(max(0, seg.durationSeconds) / total)
+                let rect = CGRect(x: x, y: 0, width: max(0.5, w - (w > 2 ? 0.5 : 0)), height: size.height)
+                context.fill(Path(rect), with: .color(segmentColor(seg)))
+                x += w
             }
         }
         .frame(height: 6)
@@ -268,8 +273,10 @@ struct PopoverView: View {
     }
 
     private func formatElapsed(_ seconds: Int) -> String {
-        let m = seconds / 60
+        let h = seconds / 3600
+        let m = (seconds % 3600) / 60
         let s = seconds % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
     }
 
@@ -282,8 +289,6 @@ struct PopoverView: View {
     }
 
     private func formatClock(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: date)
+        Self.clockFormatter.string(from: date)
     }
 }
