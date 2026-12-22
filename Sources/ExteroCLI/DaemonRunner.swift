@@ -1,5 +1,5 @@
 // Headless 1 Hz sensing daemon driving SensorHub -> StateFusionEngine -> TimelineStore.
-// Flushes active segments cleanly on SIGINT/SIGTERM and runs optional webhookCommand on events.
+// Flushes active segments cleanly on SIGINT/SIGTERM and dispatches configured EventHooks.
 
 import Dispatch
 import ExteroCore
@@ -8,11 +8,14 @@ import Foundation
 
 final class DaemonRunner: @unchecked Sendable {
     private let store: TimelineStore
-    private let config: ExteroConfig
     private let interval: Double
     private let hub: SensorHub
     private var engine: StateFusionEngine
     private var tracker = SegmentTracker(checkpointSeconds: 30)
+    private var hooks: [EventHook] = []
+    private var hooksData: Data?
+    private var didLoadHooks = false
+    private var previousState: DesktopState?
     private var running = true
     private let lock = NSLock()
     private var signalSources: [DispatchSourceSignal] = []
@@ -20,7 +23,6 @@ final class DaemonRunner: @unchecked Sendable {
     init(store: TimelineStore, intervalOverride: Double? = nil) {
         self.store = store
         let loaded = store.loadConfig()
-        self.config = loaded
         self.interval = max(0.5, intervalOverride ?? loaded.sampleIntervalSeconds)
         self.hub = SensorHub(config: loaded)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: loaded.bleAwayRSSIThreshold)
@@ -93,10 +95,22 @@ final class DaemonRunner: @unchecked Sendable {
             } catch {
                 FileHandle.standardError.write(Data("extero: failed to append event: \(error)\n".utf8))
             }
-            if let cmd = config.webhookCommand, !cmd.isEmpty {
-                fireWebhook(command: cmd, event: event)
-            }
         }
+
+        dispatchHooks(state: state, events: events)
+    }
+
+    private func dispatchHooks(state: DesktopState, events: [StateEvent]) {
+        let raw = store.hooksRawData()
+        if !didLoadHooks || raw != hooksData {
+            didLoadHooks = true
+            hooksData = raw
+            if let decoded = TimelineStore.decodeHooks(raw) { hooks = decoded }
+        }
+        for match in EventHook.match(hooks: hooks, events: events, state: state, previousState: previousState) {
+            HookRunner.dispatch(hook: match.hook, payload: match.payload, store: store)
+        }
+        previousState = state
     }
 
     private func flushActiveSegment(at now: Date) {
@@ -110,32 +124,6 @@ final class DaemonRunner: @unchecked Sendable {
             try store.append(segment: segment)
         } catch {
             FileHandle.standardError.write(Data("extero: failed to flush segment: \(error)\n".utf8))
-        }
-    }
-
-    private func fireWebhook(command: String, event: StateEvent) {
-        guard let data = try? TimelineStore.makeEncoder().encode(event) else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", command]
-            let stdin = Pipe()
-            process.standardInput = stdin
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            let timer = DispatchSource.makeTimerSource()
-            timer.schedule(deadline: .now() + 10)
-            timer.setEventHandler { if process.isRunning { process.terminate() } }
-            timer.resume()
-            defer { timer.cancel() }
-            do {
-                try process.run()
-                try stdin.fileHandleForWriting.write(contentsOf: data)
-                try stdin.fileHandleForWriting.close()
-                process.waitUntilExit()
-            } catch {
-                FileHandle.standardError.write(Data("extero: webhook failed: \(error)\n".utf8))
-            }
         }
     }
 }

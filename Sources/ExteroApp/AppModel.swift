@@ -17,10 +17,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var stateStartedAt = Date()
 
     let store: TimelineStore
-    private let config: ExteroConfig
     private let hub: SensorHub
     private var engine: StateFusionEngine
     private var tracker = SegmentTracker(checkpointSeconds: 30)
+    private var hooks: [EventHook] = []
+    private var hooksData: Data?
+    private var didLoadHooks = false
+    private var previousState: DesktopState?
     private var timer: Timer?
     private var sampleInterval: Double
     private var currentDay: String
@@ -32,29 +35,21 @@ final class AppModel: ObservableObject {
     private var didShutdown = false
 
     init() {
-        let store = TimelineStore()
-        self.store = store
+        let store = TimelineStore(); self.store = store
         let config = store.loadConfig()
-        self.config = config
         self.sampleInterval = max(1.0, config.sampleIntervalSeconds)
         self.hub = SensorHub(config: config)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: config.bleAwayRSSIThreshold)
 
-        let today = TimelineStore.dateString(for: Date())
-        self.currentDay = today
+        let today = TimelineStore.dateString(for: Date()); self.currentDay = today
         let day = store.loadDay(dateString: today)
-        self.persistedSegments = day.segments
-        self.persistedEvents = day.events
-        self.segments = day.segments
+        self.persistedSegments = day.segments; self.persistedEvents = day.events; self.segments = day.segments
         self.recentEvents = Array(DisplayFormatting.filterDisplayEvents(day.events).suffix(5).reversed())
         self.summary = DaySummaryBuilder.build(date: today, segments: day.segments, events: day.events)
         self.state = store.readState()
 
-        signal(SIGPIPE, SIG_IGN)
-        installTerminationObservers()
-        hub.start()
-        tick()
-        startTimer(interval: sampleInterval)
+        signal(SIGPIPE, SIG_IGN); installTerminationObservers()
+        hub.start(); tick(); startTimer(interval: sampleInterval)
     }
 
     private func installTerminationObservers() {
@@ -70,6 +65,7 @@ final class AppModel: ObservableObject {
             timer = nil
             flushSegment(at: Date())
             hub.stop()
+            previousState = nil
             stateStartedAt = Date()
         } else {
             stateStartedAt = Date()
@@ -150,12 +146,23 @@ final class AppModel: ObservableObject {
             if TimelineStore.dateString(for: event.timestamp) == currentDay {
                 persistedEvents.append(event)
             }
-            if let cmd = config.webhookCommand, !cmd.isEmpty {
-                Self.fireWebhook(command: cmd, event: event)
-            }
         }
 
         refreshDisplayState(activeProbes: nextState.activeProbes)
+        dispatchHooks(state: nextState, events: events)
+    }
+
+    private func dispatchHooks(state: DesktopState, events: [StateEvent]) {
+        let raw = store.hooksRawData()
+        if !didLoadHooks || raw != hooksData {
+            didLoadHooks = true
+            hooksData = raw
+            if let decoded = TimelineStore.decodeHooks(raw) { hooks = decoded }
+        }
+        for match in EventHook.match(hooks: hooks, events: events, state: state, previousState: previousState) {
+            HookRunner.dispatch(hook: match.hook, payload: match.payload, store: store)
+        }
+        previousState = state
     }
 
     private func flushSegment(at now: Date) {
@@ -186,20 +193,6 @@ final class AppModel: ObservableObject {
 
     var liveTodaySnapshot: (date: String, segments: [TimelineSegment], events: [StateEvent]) {
         (currentDay, segments, persistedEvents)
-    }
-
-    private static func fireWebhook(command: String, event: StateEvent) {
-        guard let data = try? TimelineStore.makeEncoder().encode(event) else { return }
-        DispatchQueue.global(qos: .utility).async {
-        let process = Process(); process.executableURL = URL(fileURLWithPath: "/bin/sh"); process.arguments = ["-c", command]
-        let stdin = Pipe(); process.standardInput = stdin
-        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-        let timer = DispatchSource.makeTimerSource(); timer.schedule(deadline: .now() + 10)
-        timer.setEventHandler { if process.isRunning { process.terminate() } }; timer.resume()
-        defer { timer.cancel() }
-        try? process.run(); try? stdin.fileHandleForWriting.write(contentsOf: data); try? stdin.fileHandleForWriting.close()
-        if process.isRunning { process.waitUntilExit() }
-        }
     }
 
     var stateLabel: String {

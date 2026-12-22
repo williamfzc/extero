@@ -67,6 +67,7 @@ func printUsage() {
       extero status [--json]                Print latest fused DesktopState
       extero timeline [--date YYYY-MM-DD] [--app <name>] [--json]
       extero summary [--date YYYY-MM-DD] [--days <N>] [--json]
+      extero hooks [list|delete <id>] [--json]
       extero mcp                            Run JSON-RPC 2.0 stdio MCP server
       extero --version                      Print version
     """)
@@ -235,6 +236,28 @@ case "summary":
                 }
             }
         }
+    }
+
+case "hooks":
+    let sub = args.dropFirst().first ?? "list"
+    switch sub {
+    case "list", "--json":
+        let hooks = store.loadHooks()
+        if wantJSON { printJSON(hooks) }
+        else if hooks.isEmpty { print("No hooks configured.") }
+        else {
+            for h in hooks { print("  \(h.id)  [\(h.on.joined(separator: ","))]  \(h.command)") }
+        }
+    case "delete":
+        guard args.count >= 3 else { FileHandle.standardError.write(Data("Usage: extero hooks delete <id>\n".utf8)); exit(1) }
+        do {
+            let ok = try store.deleteHook(id: args[2])
+            print(ok ? "Deleted \(args[2])" : "Not found: \(args[2])")
+        } catch {
+            FileHandle.standardError.write(Data("Failed to delete hook: \(error.localizedDescription)\n".utf8)); exit(1)
+        }
+    default:
+        FileHandle.standardError.write(Data("Unknown hooks subcommand: \(sub)\n".utf8)); exit(1)
     }
 
 case "mcp":

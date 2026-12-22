@@ -16,26 +16,21 @@ struct DetailWindowView: View {
     @State private var selectedHour: Int?
     @State private var selectedApp: String?
     @State private var showEvents = false
-    @State private var daySegments: [TimelineSegment] = []
-    @State private var dayEvents: [StateEvent] = []
-    @State private var daySummary = DaySummary(date: "")
-    @State private var hourlyBuckets: [HourlyBucket] = []
+    @State private var daySegments: [TimelineSegment] = []; @State private var dayEvents: [StateEvent] = []
+    @State private var daySummary = DaySummary(date: ""); @State private var hourlyBuckets: [HourlyBucket] = []
     @State private var rangeSummary: RangeSummary?
 
     private var today: String { TimelineStore.dateString(for: Date()) }
 
     var body: some View {
         VStack(spacing: 0) {
-            topRail; hairline; kpiStrip; hairline; chartSection; hairline; bottomSplit
+            topRail; hairline
+            kpiStrip; hairline; chartSection; hairline; bottomSplit
         }
-        .frame(minWidth: 680, minHeight: 500)
-        .background(Theme.bg)
-        .onAppear { reload() }
+        .frame(minWidth: 680, minHeight: 500).background(Theme.bg).onAppear { reload() }
         .onChange(of: mode) { _, _ in selectedHour = nil; selectedApp = nil; reload() }
         .onChange(of: selectedDate) { _, _ in selectedHour = nil; selectedApp = nil; reload() }
-        .onChange(of: model.summary.totalTrackedSeconds) { _, _ in
-            if (mode == .day && selectedDate == today) || mode != .day { reload() }
-        }
+        .onChange(of: model.summary.totalTrackedSeconds) { _, _ in if (mode == .day && selectedDate == today) || mode == .week || mode == .month { reload() } }
     }
 
     private var topRail: some View {
@@ -60,7 +55,6 @@ struct DetailWindowView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10).background(Theme.railBg)
     }
-
     private var kpiStrip: some View {
         let r = rangeSummary
         return HStack(spacing: 0) {
@@ -191,10 +185,9 @@ struct DetailWindowView: View {
                 if showEvents { eventsList } else { segmentsList }
             } else {
                 sectionLabel("每日汇总（点击进入单日）")
-                let activeDays = Array((rangeSummary?.days ?? []).filter { $0.totalTrackedSeconds > 0 }.reversed())
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(activeDays, id: \.date) { d in
+                        ForEach(Array((rangeSummary?.days ?? []).filter { $0.totalTrackedSeconds > 0 }.reversed()), id: \.date) { d in
                             HStack {
                                 Text(d.date).font(.system(size: 11, design: .monospaced)).monospacedDigit().foregroundStyle(Theme.ink); Spacer()
                                 Text("活跃 \(DisplayFormatting.formatCompact(d.activeSeconds))").font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.accent)

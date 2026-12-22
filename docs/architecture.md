@@ -39,18 +39,15 @@ Devices and permissions are not always present together. `StateFusionEngine` nev
 
 - `state.json`: latest `DesktopState` JSON, atomically replaced on each tick.
 - `days/YYYY-MM-DD.jsonl`: newline-delimited JSON objects with `"type": "segment"` or `"type": "event"`.
-- `config.json`: optional `ExteroConfig`:
-  - `sampleIntervalSeconds` (default `1.0`)
-  - `trackedBluetoothName` (optional substring match for BLE RSSI)
-  - `bleAwayRSSIThreshold` (default `-80`)
-  - `webhookCommand` (optional shell command invoked with event JSON on stdin)
+- `hooks.json`: agent- or user-configured `[EventHook]` entries (`id`, `on`, `command`), hot-reloaded on content change.
+- `config.json`: optional `ExteroConfig` (`sampleIntervalSeconds`, `trackedBluetoothName`, `bleAwayRSSIThreshold`, `allowHooks` defaulting to `true`).
 
 ## Privacy Boundaries
 
 - **Zero camera capture** (no green LED).
 - **Zero microphone recording** (queries CoreAudio running state and client process metadata only; no orange LED).
 - **Zero keystroke content logging** (counts rate, backspace ratio, and app switches only).
-- **100% local-first** (no network calls, no cloud telemetry).
+- **100% local-first** (no network calls unless a user/agent-registered hook command explicitly makes them).
 - **Bundle-safe TCC checks**: `CMHeadphoneMotionManager` and `CBCentralManager` only start when the running process has the required `Info.plist` usage description key.
 
 ## MCP Server (`extero mcp`)
@@ -72,6 +69,9 @@ Example configuration:
 
 Tools:
 - `extero_get_state` — returns latest factual `DesktopState`.
-- `extero_get_timeline` (`date?: YYYY-MM-DD`) — returns merged `TimelineSegment`s and `StateEvent`s.
-- `extero_get_summary` (`date?: YYYY-MM-DD`) — returns aggregated `DaySummary` (`activeSeconds`, `idleSeconds`, `awaySeconds`, `micSeconds`, `duplexAudioSeconds`, `appSwitchCount`, `topApps`).
+- `extero_get_timeline` (`date?: YYYY-MM-DD`, `app?: String`) — returns merged `TimelineSegment`s and `StateEvent`s.
+- `extero_get_summary` (`date?: YYYY-MM-DD`, `days?: 1-90`, `startDate?`, `endDate?`) — returns `DaySummary` or multi-day `RangeSummary`.
 - `extero_list_events` (`date?: YYYY-MM-DD`, `limit?: Int`) — returns recent `StateEvent`s.
+- `extero_list_hooks` — lists configured `EventHook`s.
+- `extero_set_hook` (`id`, `on`, `command`) — registers or updates a hook subscribing to event names, `stateChanged`, or `*` (all events); receives `HookPayload` JSON on stdin.
+- `extero_delete_hook` (`id: String`) — deletes an `EventHook`.

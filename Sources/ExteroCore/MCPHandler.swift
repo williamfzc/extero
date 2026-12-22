@@ -118,9 +118,38 @@ public struct MCPHandler: Sendable {
             let day = store.loadDay(dateString: date)
             return toolJSON(id: id, value: Array(day.events.suffix(limit)))
 
+        case "extero_list_hooks":
+            return toolJSON(id: id, value: store.loadHooks())
+
+        case "extero_set_hook":
+            do {
+                let hook = try EventHook.fromMCPArguments(args, allowHooks: store.loadConfig().allowHooks)
+                try store.upsertHook(hook)
+                return toolJSON(id: id, value: hook)
+            } catch {
+                let code = (error as NSError).code == -32602 ? -32602 : -32603
+                return makeError(id: id, code: code, message: error.localizedDescription)
+            }
+
+        case "extero_delete_hook":
+            guard let hookId = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !hookId.isEmpty else {
+                return makeError(id: id, code: -32602, message: "id is required")
+            }
+            do {
+                let deleted = try store.deleteHook(id: hookId)
+                return toolJSON(id: id, value: DeleteResult(deleted: deleted, id: hookId))
+            } catch {
+                return makeError(id: id, code: -32603, message: error.localizedDescription)
+            }
+
         default:
             return makeError(id: id, code: -32602, message: "Unknown tool: \(name)")
         }
+    }
+
+    private struct DeleteResult: Codable {
+        let deleted: Bool
+        let id: String
     }
 
     private static func parseInt(_ raw: Any?) -> Int? {
@@ -170,6 +199,33 @@ public struct MCPHandler: Sendable {
                         "limit": ["type": "integer", "description": "Maximum number of trailing events (default 50)."]
                     ]
                 ]
+            ],
+            [
+                "name": "extero_list_hooks",
+                "description": "List all configured EventHooks stored in hooks.json.",
+                "inputSchema": ["type": "object", "properties": [:] as [String: Any]]
+            ],
+            [
+                "name": "extero_set_hook",
+                "description": "Create or update an EventHook that runs a shell command with HookPayload JSON on stdin.",
+                "inputSchema": [
+                    "type": "object",
+                    "required": ["id", "on", "command"],
+                    "properties": [
+                        "id": ["type": "string", "description": "Unique hook ID."],
+                        "on": [
+                            "type": "array",
+                            "items": ["type": "string"],
+                            "description": "Event names (userLeft|userReturned|carryingStarted|micStarted|micEnded|duplexAudioStarted|duplexAudioEnded), stateChanged, or * (all events)."
+                        ],
+                        "command": ["type": "string", "description": "Shell command executed via /bin/sh -c with HookPayload JSON on stdin."]
+                    ]
+                ]
+            ],
+            [
+                "name": "extero_delete_hook",
+                "description": "Delete an EventHook by ID.",
+                "inputSchema": ["type": "object", "required": ["id"], "properties": ["id": ["type": "string"]]]
             ]
         ]
     }

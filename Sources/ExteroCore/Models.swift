@@ -230,16 +230,35 @@ public struct ExteroConfig: Codable, Sendable, Equatable {
     public var sampleIntervalSeconds: Double
     public var trackedBluetoothName: String?
     public var bleAwayRSSIThreshold: Int
-    public var webhookCommand: String?
+    public var allowHooks: Bool
 
     public init(
         sampleIntervalSeconds: Double = 1.0, trackedBluetoothName: String? = nil,
-        bleAwayRSSIThreshold: Int = -80, webhookCommand: String? = nil
+        bleAwayRSSIThreshold: Int = -80, allowHooks: Bool = true
     ) {
         self.sampleIntervalSeconds = sampleIntervalSeconds
         self.trackedBluetoothName = trackedBluetoothName
         self.bleAwayRSSIThreshold = bleAwayRSSIThreshold
-        self.webhookCommand = webhookCommand
+        self.allowHooks = allowHooks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sampleIntervalSeconds, trackedBluetoothName, bleAwayRSSIThreshold, allowHooks
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case allowTriggerCommands
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        self.sampleIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .sampleIntervalSeconds) ?? 1.0
+        self.trackedBluetoothName = try c.decodeIfPresent(String.self, forKey: .trackedBluetoothName)
+        self.bleAwayRSSIThreshold = try c.decodeIfPresent(Int.self, forKey: .bleAwayRSSIThreshold) ?? -80
+        self.allowHooks = try c.decodeIfPresent(Bool.self, forKey: .allowHooks)
+            ?? legacy.decodeIfPresent(Bool.self, forKey: .allowTriggerCommands)
+            ?? true
     }
 
     public static let `default` = ExteroConfig()

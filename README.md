@@ -42,9 +42,10 @@ make app
 ## Storage & Privacy
 
 Data lives locally under `~/.extero` (override via `EXTERO_HOME`):
-- `state.json` — latest fused `DesktopState` (atomic replace).
+- `state.json` — latest factual `DesktopState` (atomic replace).
 - `days/YYYY-MM-DD.jsonl` — append-only segments and events.
-- `config.json` — optional `trackedBluetoothName`, `bleAwayRSSIThreshold`, `sampleIntervalSeconds`, and `webhookCommand`.
+- `hooks.json` — optional event hooks (`id`, `on`, `command`) hot-reloaded on content change; receives `HookPayload` JSON on stdin.
+- `config.json` — optional `trackedBluetoothName`, `bleAwayRSSIThreshold`, `sampleIntervalSeconds`, and `allowHooks` (default `true`).
 
 Bare CLI invocations safely skip `CMHeadphoneMotionManager` and `CBCentralManager` when `Info.plist` usage descriptions are absent, preventing macOS TCC aborts. Run `dist/Extero.app` to enable AirPods head posture and BLE proximity tracking.
 

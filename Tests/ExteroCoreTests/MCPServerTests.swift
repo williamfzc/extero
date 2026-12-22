@@ -1,4 +1,4 @@
-// Contract tests for MCPHandler JSON-RPC 2.0 responses across all four Extero MCP tools.
+// Contract tests for MCPHandler JSON-RPC 2.0 responses across all seven Extero MCP tools.
 // Drives handleLine directly against an isolated temp TimelineStore.
 
 import ExteroCore
@@ -73,7 +73,7 @@ final class MCPServerTests: XCTestCase {
         // tools/list
         let listResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#))
         let tools = ((listResp["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-        XCTAssertEqual(tools.count, 4)
+        XCTAssertEqual(tools.count, 7)
 
         // extero_get_state
         let stateText = try callTool(handler, id: 3, name: "extero_get_state", args: [:])
@@ -113,6 +113,45 @@ final class MCPServerTests: XCTestCase {
         // extero_list_events
         let eventsText = try callTool(handler, id: 6, name: "extero_list_events", args: ["date": date, "limit": 10])
         XCTAssertTrue(eventsText.contains("micStarted"))
+
+        // Hook MCP tools: set, list, delete, validation errors, and allowHooks gate
+        let setText = try callTool(handler, id: 14, name: "extero_set_hook", args: [
+            "id": "meeting-end",
+            "on": ["duplexAudioEnded", "duplexAudioEnded"],
+            "command": "cat >/dev/null"
+        ])
+        XCTAssertTrue(setText.contains("meeting-end"))
+
+        let listHooks = try callTool(handler, id: 15, name: "extero_list_hooks", args: [:])
+        XCTAssertTrue(listHooks.contains("duplexAudioEnded"))
+
+        let delText = try callTool(handler, id: 16, name: "extero_delete_hook", args: ["id": "meeting-end"])
+        XCTAssertTrue(delText.contains("\"deleted\":true"))
+
+        let invalidPayloads: [[String: Any]] = [
+            ["id": "", "on": ["*"], "command": "echo hi"],
+            ["id": "h1", "on": ["*"], "command": "  "],
+            ["id": "h2", "on": [] as [String], "command": "echo hi"],
+            ["id": "h3", "on": ["notAnEvent"], "command": "echo hi"],
+            ["id": "h4", "on": [123], "command": "echo hi"]
+        ]
+        for (idx, badArgs) in invalidPayloads.enumerated() {
+            let req = try JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": 100 + idx, "method": "tools/call",
+                "params": ["name": "extero_set_hook", "arguments": badArgs]
+            ])
+            let resp = try decode(handler.handleLine(String(data: req, encoding: .utf8)!))
+            XCTAssertEqual((resp["error"] as? [String: Any])?["code"] as? Int, -32602, "Expected -32602 for case \(idx)")
+        }
+
+        // allowHooks: false rejects extero_set_hook with -32602
+        try #"{"allowHooks": false}"#.write(to: store.configURL, atomically: true, encoding: .utf8)
+        let blockedReq = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 120, "method": "tools/call",
+            "params": ["name": "extero_set_hook", "arguments": ["id": "h5", "on": ["*"], "command": "echo hi"]]
+        ])
+        let blockedResp = try decode(handler.handleLine(String(data: blockedReq, encoding: .utf8)!))
+        XCTAssertEqual((blockedResp["error"] as? [String: Any])?["code"] as? Int, -32602)
     }
 
     private func decode(_ line: String?) throws -> [String: Any] {
