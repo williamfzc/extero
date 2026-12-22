@@ -8,14 +8,18 @@ import SwiftUI
 struct PopoverView: View {
     @ObservedObject var model: AppModel
 
+    private static let clockFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
             hairline
             contextSection
-            if !model.permissionWarnings.isEmpty {
-                permissionStrip
-            }
+            if !model.permissionWarnings.isEmpty { permissionStrip }
             hairline
             todaySection
             if !model.recentEvents.isEmpty {
@@ -31,14 +35,10 @@ struct PopoverView: View {
 
     private var headerSection: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-
+            Circle().fill(dotColor).frame(width: 7, height: 7)
             Text(model.stateLabel)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.ink)
-
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = max(0, Int(context.date.timeIntervalSince(model.stateStartedAt)))
                 Text(formatElapsed(elapsed))
@@ -46,9 +46,7 @@ struct PopoverView: View {
                     .monospacedDigit()
                     .foregroundStyle(Theme.faint)
             }
-
             Spacer()
-
             Button(action: model.togglePause) {
                 Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
                     .font(.system(size: 10, weight: .medium))
@@ -71,20 +69,22 @@ struct PopoverView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
-
                 Spacer()
-
-                if let s = model.state {
-                    Text("\(s.activeProbes.count)/\(ProbeKind.allCases.count) probes")
+                if !model.headerMetaLabel.isEmpty {
+                    Text(model.headerMetaLabel)
                         .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(Theme.faint)
                 }
             }
-
-            let cues = activeContextCues
-            if !cues.isEmpty {
-                Text(cues.joined(separator: " · "))
+            if let title = model.state?.windowTitle, !title.isEmpty, title != model.state?.frontmostApp {
+                Text(title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            if !model.contextCues.isEmpty {
+                Text(model.contextCues.joined(separator: " · "))
                     .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(Theme.muted)
@@ -112,46 +112,72 @@ struct PopoverView: View {
     private var todaySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("TODAY")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Theme.faint)
+                sectionLabel("TODAY")
                 Spacer()
+                if model.summary.totalTrackedSeconds > 0 {
+                    Text("\(formatCompact(model.summary.totalTrackedSeconds)) · \(model.summary.appSwitchCount) sw")
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.faint)
+                }
             }
-
             timelineBar
-
             HStack(spacing: 0) {
                 metricCell("Active", formatCompact(model.summary.activeSeconds))
+                metricCell("Duplex", formatCompact(model.summary.duplexAudioSeconds))
                 metricCell("Idle", formatCompact(model.summary.idleSeconds))
-                metricCell("Mic", formatCompact(model.summary.micSeconds))
                 metricCell("Away", formatCompact(model.summary.awaySeconds))
+            }
+            if !model.topApps.isEmpty {
+                topAppsList
             }
         }
         .padding(.horizontal, Theme.padH)
         .padding(.vertical, Theme.padV)
     }
 
-    private static let clockFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt
-    }()
+    private var topAppsList: some View {
+        let peak = max(1.0, model.topApps.first?.seconds ?? 1.0)
+        return VStack(alignment: .leading, spacing: 5) {
+            ForEach(model.topApps, id: \.app) { item in
+                HStack(spacing: 8) {
+                    Text(item.app)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .frame(width: 96, alignment: .leading)
+                    GeometryReader { geo in
+                        let w = max(2, geo.size.width * CGFloat(item.seconds / peak))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.surfaceSubtle).frame(height: 3)
+                            Capsule().fill(Theme.ink).frame(width: w, height: 3)
+                        }
+                        .frame(maxHeight: .infinity)
+                    }
+                    .frame(height: 12)
+                    Text(formatCompact(item.seconds))
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, alignment: .trailing)
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
 
     private var timelineBar: some View {
         Canvas { context, size in
             let visible = Array(model.segments.suffix(60))
             let total = visible.reduce(0.0) { $0 + max(0, $1.durationSeconds) }
             guard !visible.isEmpty, total > 0, size.width > 0 else {
-                let rect = CGRect(origin: .zero, size: size)
-                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Theme.surfaceSubtle))
+                context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3), with: .color(Theme.surfaceSubtle))
                 return
             }
             var x: CGFloat = 0
             for seg in visible {
                 let w = size.width * CGFloat(max(0, seg.durationSeconds) / total)
-                let rect = CGRect(x: x, y: 0, width: max(0.5, w - (w > 2 ? 0.5 : 0)), height: size.height)
-                context.fill(Path(rect), with: .color(segmentColor(seg)))
+                context.fill(Path(CGRect(x: x, y: 0, width: max(0.5, w - (w > 2 ? 0.5 : 0)), height: size.height)), with: .color(segmentColor(seg)))
                 x += w
             }
         }
@@ -162,17 +188,18 @@ struct PopoverView: View {
 
     private var eventsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("RECENT")
             ForEach(Array(model.recentEvents.enumerated()), id: \.offset) { _, evt in
                 HStack(spacing: 8) {
-                    Text(formatClock(evt.timestamp))
+                    Text(Self.clockFormatter.string(from: evt.timestamp))
                         .font(.system(size: 11, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(Theme.faint)
                     Text(eventLabel(evt.kind))
-                        .font(.system(size: 12))
+                        .font(.system(size: 11))
                         .foregroundStyle(Theme.ink)
                     Spacer()
-                    if let detail = evt.detail, !detail.isEmpty {
+                    if let detail = model.formatEventDetail(evt.detail) {
                         Text(detail)
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.muted)
@@ -200,56 +227,35 @@ struct PopoverView: View {
         .background(Theme.railBg)
     }
 
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(Theme.faint)
+    }
+
     private func footerButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.muted)
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted)
         }
         .buttonStyle(.plain)
     }
 
     private func metricCell(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(Theme.faint)
-            Text(value)
-                .font(.system(size: 13, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Theme.ink)
+            Text(label).font(.system(size: 10)).foregroundStyle(Theme.faint)
+            Text(value).font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(Theme.ink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var hairline: some View {
-        Rectangle().fill(Theme.border).frame(height: 1)
-    }
+    private var hairline: some View { Rectangle().fill(Theme.border).frame(height: 1) }
 
     private var dotColor: Color {
         if model.isPaused { return Theme.faint }
         if model.needsAttention { return Theme.warn }
         if model.state?.presence == .active { return Theme.accent }
         return model.state?.presence == .away ? Theme.faint : Theme.ink
-    }
-
-    private var activeContextCues: [String] {
-        guard let s = model.state else { return [] }
-        var items: [String] = []
-        if s.place != .unknown { items.append(s.place.rawValue) }
-        if s.audioMode != .none {
-            let shortClient = s.micClients.first?.split(separator: ".").last.map(String.init)
-            if let shortClient, s.audioMode == .micInput || s.audioMode == .duplex {
-                items.append("\(s.audioMode.rawValue):\(shortClient)")
-            } else {
-                items.append(s.audioMode.rawValue)
-            }
-        }
-        if s.posture != .unknown { items.append(s.posture.rawValue) }
-        if let lid = s.lidAngleDeg { items.append(String(format: "%.0f°", lid)) }
-        if let lux = s.ambientLight { items.append(String(format: "%.0f lux", lux)) }
-        if let rssi = s.bleRSSI { items.append("\(rssi) dBm") }
-        return items
     }
 
     private func segmentColor(_ seg: TimelineSegment) -> Color {
@@ -265,30 +271,21 @@ struct PopoverView: View {
         case .userLeft: return "Left desk"
         case .userReturned: return "Returned"
         case .carryingStarted: return "Carrying"
-        case .micStarted: return "Mic started"
-        case .micEnded: return "Mic ended"
-        case .duplexAudioStarted: return "Duplex audio started"
-        case .duplexAudioEnded: return "Duplex audio ended"
+        case .micStarted: return "Mic on"
+        case .micEnded: return "Mic off"
+        case .duplexAudioStarted: return "Duplex audio"
+        case .duplexAudioEnded: return "Duplex ended"
         }
     }
 
     private func formatElapsed(_ seconds: Int) -> String {
-        let h = seconds / 3600
-        let m = (seconds % 3600) / 60
-        let s = seconds % 60
-        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
-        return String(format: "%02d:%02d", m, s)
+        let h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 
     private func formatCompact(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        if h > 0 { return "\(h)h\(String(format: "%02d", m))m" }
-        return "\(m)m"
-    }
-
-    private func formatClock(_ date: Date) -> String {
-        Self.clockFormatter.string(from: date)
+        let h = total / 3600, m = (total % 3600) / 60
+        return h > 0 ? "\(h)h\(String(format: "%02d", m))m" : "\(m)m"
     }
 }

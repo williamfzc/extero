@@ -46,7 +46,7 @@ final class AppModel: ObservableObject {
         self.persistedSegments = day.segments
         self.persistedEvents = day.events
         self.segments = day.segments
-        self.recentEvents = Array(day.events.suffix(5).reversed())
+        self.recentEvents = Array(Self.filterDisplayEvents(day.events).suffix(5).reversed())
         self.summary = DaySummaryBuilder.build(date: today, segments: day.segments, events: day.events)
         self.state = store.readState()
 
@@ -58,14 +58,10 @@ final class AppModel: ObservableObject {
     }
 
     private func installTerminationObservers() {
-        let appObs = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        let appObs = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.shutdown() }
         }
-        let powerObs = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        let powerObs = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.shutdown() }
         }
         termObservers = [appObs, powerObs]
@@ -188,13 +184,8 @@ final class AppModel: ObservableObject {
             display = TimelineStore.mergeContiguous(display)
         }
         segments = display
-        recentEvents = Array(persistedEvents.suffix(5).reversed())
-        summary = DaySummaryBuilder.build(
-            date: currentDay,
-            segments: display,
-            events: persistedEvents,
-            activeProbes: activeProbes
-        )
+        recentEvents = Array(Self.filterDisplayEvents(persistedEvents).suffix(5).reversed())
+        summary = DaySummaryBuilder.build(date: currentDay, segments: display, events: persistedEvents, activeProbes: activeProbes)
     }
 
     private static func fireWebhook(command: String, event: StateEvent) {
@@ -212,28 +203,84 @@ final class AppModel: ObservableObject {
             timer.setEventHandler { if process.isRunning { process.terminate() } }
             timer.resume()
             defer { timer.cancel() }
-            do {
-                try process.run()
-                try stdin.fileHandleForWriting.write(contentsOf: data)
-                try stdin.fileHandleForWriting.close()
-                process.waitUntilExit()
-            } catch {}
+            try? process.run()
+            try? stdin.fileHandleForWriting.write(contentsOf: data)
+            try? stdin.fileHandleForWriting.close()
+            if process.isRunning { process.waitUntilExit() }
         }
     }
 
     var stateLabel: String {
         if isPaused { return "Paused" }
         guard let state else { return "Starting" }
-        switch state.presence {
-        case .active: return "Active"
-        case .idle: return "Idle"
-        case .carrying: return "Carrying"
-        case .away: return "Away"
+        return switch state.presence {
+        case .active: "Active"
+        case .idle: "Idle"
+        case .carrying: "Carrying"
+        case .away: "Away"
         }
     }
 
-    var needsAttention: Bool {
-        !permissionWarnings.isEmpty
+    var needsAttention: Bool { !permissionWarnings.isEmpty }
+    var topApps: [AppDuration] { Array(summary.topApps.filter { summary.totalTrackedSeconds < 60 || $0.seconds >= 15 }.prefix(4)) }
+
+    var headerMetaLabel: String {
+        guard let s = state else { return "" }
+        let count = "\(s.activeProbes.count)/\(ProbeKind.allCases.count)"
+        return switch s.place {
+        case .deskDocked: "Docked · \(count)"
+        case .mobile: "Mobile · \(count)"
+        case .presenting: "Presenting · \(count)"
+        case .unknown: count
+        }
+    }
+
+    var contextCues: [String] {
+        guard let s = state else { return [] }
+        var items: [String] = []
+        switch s.audioMode {
+        case .duplex: items.append(s.micClients.first.map { "Duplex · \(Self.shortClientName($0))" } ?? "Duplex")
+        case .micInput: items.append(s.micClients.first.map { "Voice · \(Self.shortClientName($0))" } ?? "Mic")
+        case .playback: items.append(s.audioOutputClients.first.map { "Playing · \(Self.shortClientName($0))" } ?? "Playing")
+        case .none: break
+        }
+        if s.posture != .unknown {
+            let map: [PostureState: String] = [.facing: "facing", .lookingDown: "down", .turnedAway: "turned", .leaningBack: "back", .still: "still", .notWorn: "off"]
+            if let label = map[s.posture] { items.append("Head \(label)") }
+        }
+        if let lid = s.lidAngleDeg, (lid < 90 || items.isEmpty) { items.append(String(format: "%.0f°", lid)) }
+        if let rssi = s.bleRSSI { items.append("\(rssi) dBm") }
+        return items
+    }
+
+    func formatEventDetail(_ detail: String?) -> String? {
+        guard let detail, !detail.isEmpty else { return nil }
+        return detail.split(separator: ",").map { Self.shortClientName(String($0)) }.joined(separator: ", ")
+    }
+
+    static func shortClientName(_ bundleId: String) -> String {
+        let parts = bundleId.split(separator: ".").map(String.init)
+        guard let last = parts.last else { return bundleId }
+        return (["iron", "helper", "client", "mac", "app"].contains(last.lowercased()) && parts.count >= 2) ? "\(parts[parts.count - 2]).\(last)" : last
+    }
+
+    static func filterDisplayEvents(_ events: [StateEvent]) -> [StateEvent] {
+        let duplexTimes = Set(events.filter { $0.kind == .duplexAudioStarted || $0.kind == .duplexAudioEnded }.map(\.timestamp))
+        var hideNextMicEnd = false
+        return events.filter { evt in
+            if evt.kind == .micStarted {
+                let clients = (evt.detail ?? "").split(separator: ",").map { $0.lowercased() }
+                let hide = (!clients.isEmpty && clients.allSatisfy { $0.contains("inputmethod") || $0.contains("dictation") }) || duplexTimes.contains(evt.timestamp)
+                hideNextMicEnd = hide
+                return !hide
+            }
+            if evt.kind == .micEnded {
+                let hide = hideNextMicEnd || duplexTimes.contains(evt.timestamp)
+                hideNextMicEnd = false
+                return !hide
+            }
+            return true
+        }
     }
 
     var permissionWarnings: [ProbeHealth] {

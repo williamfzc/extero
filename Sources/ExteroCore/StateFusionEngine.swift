@@ -17,6 +17,7 @@ public struct StateFusionEngine: Sendable {
     private var committedOutputClients: [String] = []
     private var previousLocked: Bool = false
     private var bleAwayLatched: Bool = false
+    private var emittedMicEvent: Bool = false
     private var hasProcessedSample: Bool = false
 
     public init(bleAwayRSSIThreshold: Int = -80, debounceTicks: Int = 3) {
@@ -51,11 +52,12 @@ public struct StateFusionEngine: Sendable {
             pendingAudioMode = nil
             pendingAudioTicks = 0
             syncCommittedAudioClients(rawMic: sortedMicClients, rawOut: sortedOutputClients)
-            if rawAudioMode == .micInput || rawAudioMode == .duplex {
-                events.append(StateEvent(timestamp: sample.timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
-            }
             if rawAudioMode == .duplex {
+                emittedMicEvent = false
                 events.append(StateEvent(timestamp: sample.timestamp, kind: .duplexAudioStarted, toPresence: currentPresence, detail: micDetail))
+            } else if rawAudioMode == .micInput && Self.shouldEmitMicEvent(clients: sortedMicClients) {
+                emittedMicEvent = true
+                events.append(StateEvent(timestamp: sample.timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
             }
         } else {
             if rawPresence != currentPresence {
@@ -180,19 +182,36 @@ public struct StateFusionEngine: Sendable {
         pendingAudioMode = nil
         pendingAudioTicks = 0
 
-        let prevMic = prev == .micInput || prev == .duplex
-        let nextMic = next == .micInput || next == .duplex
-        if !prevMic && nextMic {
+        let rawClients = micDetail.map { $0.split(separator: ",").map(String.init) } ?? []
+        if prev != .duplex && next == .duplex {
+            emittedMicEvent = false
+            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioStarted, toPresence: currentPresence, detail: micDetail))
+            return
+        }
+        if prev == .duplex && next != .duplex {
+            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioEnded, toPresence: currentPresence))
+            if next == .micInput && Self.shouldEmitMicEvent(clients: rawClients) {
+                emittedMicEvent = true
+                events.append(StateEvent(timestamp: timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
+            }
+            return
+        }
+        if prev != .micInput && next == .micInput && Self.shouldEmitMicEvent(clients: rawClients) {
+            emittedMicEvent = true
             events.append(StateEvent(timestamp: timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
-        } else if prevMic && !nextMic {
+        } else if prev == .micInput && next != .micInput && emittedMicEvent {
+            emittedMicEvent = false
             events.append(StateEvent(timestamp: timestamp, kind: .micEnded, toPresence: currentPresence))
         }
+    }
 
-        if prev != .duplex && next == .duplex {
-            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioStarted, toPresence: currentPresence, detail: micDetail))
-        } else if prev == .duplex && next != .duplex {
-            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioEnded, toPresence: currentPresence))
-        }
+    private static func isInputMethodClient(_ bundleId: String) -> Bool {
+        let lower = bundleId.lowercased()
+        return lower.contains("inputmethod") || lower.contains("dictation")
+    }
+
+    private static func shouldEmitMicEvent(clients: [String]) -> Bool {
+        clients.isEmpty || clients.contains { !isInputMethodClient($0) }
     }
 
     private func isLockedOrLoginWindow(_ sample: SignalSample) -> Bool {

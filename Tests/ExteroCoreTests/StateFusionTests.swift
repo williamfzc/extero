@@ -99,8 +99,7 @@ final class StateFusionTests: XCTestCase {
         XCTAssertEqual(tick2.presence, .active)
         XCTAssertEqual(tick2.audioMode, .micInput)
         XCTAssertEqual(tick2.micClients, ["com.bytedance.inputmethod.doubaoime"])
-        XCTAssertEqual(e2.map(\.kind), [.micStarted])
-        XCTAssertEqual(e2.first?.detail, "com.bytedance.inputmethod.doubaoime")
+        XCTAssertTrue(e2.isEmpty)
 
         // First ramp-down tick preserves committed micClients until audioMode transitions
         let (down1, down1Events) = engine.process(SignalSample(
@@ -123,7 +122,23 @@ final class StateFusionTests: XCTestCase {
         ))
         XCTAssertEqual(down2.audioMode, .none)
         XCTAssertTrue(down2.micClients.isEmpty)
-        XCTAssertEqual(down2Events.map(\.kind), [.micEnded])
+        XCTAssertTrue(down2Events.isEmpty)
+    }
+
+    func testNonIMEMicEmitsMicStartedAndEnded() {
+        var engine = StateFusionEngine(debounceTicks: 2)
+        _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 0))
+
+        _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 0, micInUse: true, micClients: ["com.apple.VoiceMemos"]))
+        let (on, onEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 0, micInUse: true, micClients: ["com.apple.VoiceMemos"]))
+        XCTAssertEqual(on.audioMode, .micInput)
+        XCTAssertEqual(onEvents.map(\.kind), [.micStarted])
+        XCTAssertEqual(onEvents.first?.detail, "com.apple.VoiceMemos")
+
+        _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(3), idleSeconds: 0))
+        let (off, offEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 0))
+        XCTAssertEqual(off.audioMode, .none)
+        XCTAssertEqual(offEvents.map(\.kind), [.micEnded])
     }
 
     func testDuplexAudioDebouncedStartAndEnd() {
@@ -150,13 +165,13 @@ final class StateFusionTests: XCTestCase {
             audioOutputClients: ["com.electron.lark"]
         ))
         XCTAssertEqual(on.audioMode, .duplex)
-        XCTAssertEqual(onEvents.map(\.kind), [.micStarted, .duplexAudioStarted])
+        XCTAssertEqual(onEvents.map(\.kind), [.duplexAudioStarted])
         XCTAssertEqual(onEvents.first?.detail, "com.electron.lark")
 
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(3), idleSeconds: 0))
         let (off, offEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 0))
         XCTAssertEqual(off.audioMode, .none)
-        XCTAssertEqual(offEvents.map(\.kind), [.micEnded, .duplexAudioEnded])
+        XCTAssertEqual(offEvents.map(\.kind), [.duplexAudioEnded])
     }
 
     func testBLEAwayOutOfRangeDoesNotEmitSpuriousReturn() {
