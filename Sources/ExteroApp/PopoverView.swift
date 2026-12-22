@@ -55,7 +55,7 @@ struct PopoverView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(model.isPaused ? "Resume sensing" : "Pause sensing")
+            .help(model.isPaused ? "恢复采集" : "暂停采集")
         }
         .padding(.horizontal, Theme.padH)
         .padding(.vertical, Theme.padV)
@@ -65,7 +65,7 @@ struct PopoverView: View {
     private var contextSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(model.state?.frontmostApp ?? "No active app")
+                Text(model.state?.frontmostApp ?? "暂无活跃应用")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
@@ -75,6 +75,7 @@ struct PopoverView: View {
                         .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(Theme.faint)
+                        .help(model.probeSummaryTooltip)
                 }
             }
             if let title = model.state?.windowTitle, !title.isEmpty, title != model.state?.frontmostApp {
@@ -98,8 +99,8 @@ struct PopoverView: View {
     private var permissionStrip: some View {
         HStack(spacing: 6) {
             Circle().fill(Theme.warn).frame(width: 5, height: 5)
-            let names = model.permissionWarnings.map { $0.kind.rawValue }.joined(separator: ", ")
-            Text("Permission needed: \(names)")
+            let names = model.permissionWarnings.map { permissionName($0.kind) }.joined(separator: "、")
+            Text("需要授权：\(names)")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.warn)
             Spacer()
@@ -112,10 +113,10 @@ struct PopoverView: View {
     private var todaySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                sectionLabel("TODAY")
+                sectionLabel("今日")
                 Spacer()
                 if model.summary.totalTrackedSeconds > 0 {
-                    Text("\(formatCompact(model.summary.totalTrackedSeconds)) · \(model.summary.appSwitchCount) sw")
+                    Text("已记录 \(formatCompact(model.summary.totalTrackedSeconds)) · 切屏 \(model.summary.appSwitchCount) 次")
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(Theme.faint)
@@ -123,10 +124,10 @@ struct PopoverView: View {
             }
             timelineBar
             HStack(spacing: 0) {
-                metricCell("Active", formatCompact(model.summary.activeSeconds))
-                metricCell("Duplex", formatCompact(model.summary.duplexAudioSeconds))
-                metricCell("Idle", formatCompact(model.summary.idleSeconds))
-                metricCell("Away", formatCompact(model.summary.awaySeconds))
+                metricCell("活跃", formatCompact(model.summary.activeSeconds), tip: "有键鼠或语音操作的总时长")
+                metricCell("通话", formatCompact(model.summary.duplexAudioSeconds), tip: "麦克风与扬声器同时工作的双工通话/会议时长")
+                metricCell("空闲", formatCompact(model.summary.idleSeconds), tip: "未锁屏但超过 15 秒无操作，如阅读或等待")
+                metricCell("离开", formatCompact(model.summary.awaySeconds), tip: "锁屏、合盖或长时间静止离开工位")
             }
             if !model.topApps.isEmpty {
                 topAppsList
@@ -184,11 +185,12 @@ struct PopoverView: View {
         .frame(height: 6)
         .clipShape(RoundedRectangle(cornerRadius: 3))
         .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 3))
+        .help("绿：正在使用 · 灰：看屏空闲 · 浅灰：已离开")
     }
 
     private var eventsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionLabel("RECENT")
+            sectionLabel("最近动态")
             ForEach(Array(model.recentEvents.enumerated()), id: \.offset) { _, evt in
                 HStack(spacing: 8) {
                     Text(Self.clockFormatter.string(from: evt.timestamp))
@@ -214,10 +216,10 @@ struct PopoverView: View {
 
     private var footerSection: some View {
         HStack(spacing: 12) {
-            footerButton("Copy JSON", action: model.copyStateJSON)
-            footerButton("Open ~/.extero", action: model.openHomeFolder)
+            footerButton("复制 JSON", action: model.copyStateJSON)
+            footerButton("打开数据目录", action: model.openHomeFolder)
             Spacer()
-            footerButton("Quit") {
+            footerButton("退出") {
                 model.shutdown()
                 NSApplication.shared.terminate(nil)
             }
@@ -241,12 +243,13 @@ struct PopoverView: View {
         .buttonStyle(.plain)
     }
 
-    private func metricCell(_ label: String, _ value: String) -> some View {
+    private func metricCell(_ label: String, _ value: String, tip: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.system(size: 10)).foregroundStyle(Theme.faint)
             Text(value).font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(Theme.ink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .help(tip)
     }
 
     private var hairline: some View { Rectangle().fill(Theme.border).frame(height: 1) }
@@ -266,15 +269,18 @@ struct PopoverView: View {
         }
     }
 
+    private func permissionName(_ kind: ProbeKind) -> String {
+        switch kind {
+        case .ble: "蓝牙"; case .airpods: "运动与健身"; case .imu, .lid, .als: "输入监控"
+        case .workspace, .input: "辅助功能"; case .audio: "音频"
+        }
+    }
+
     private func eventLabel(_ kind: EventKind) -> String {
         switch kind {
-        case .userLeft: return "Left desk"
-        case .userReturned: return "Returned"
-        case .carryingStarted: return "Carrying"
-        case .micStarted: return "Mic on"
-        case .micEnded: return "Mic off"
-        case .duplexAudioStarted: return "Duplex audio"
-        case .duplexAudioEnded: return "Duplex ended"
+        case .userLeft: "离开工位"; case .userReturned: "回到工位"; case .carryingStarted: "拿起电脑"
+        case .micStarted: "开始用麦"; case .micEnded: "结束用麦"
+        case .duplexAudioStarted: "开始通话"; case .duplexAudioEnded: "通话结束"
         }
     }
 
