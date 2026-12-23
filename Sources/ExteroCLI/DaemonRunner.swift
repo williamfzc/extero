@@ -1,5 +1,5 @@
-// Headless 1 Hz sensing daemon driving SensorHub -> StateFusionEngine -> TimelineStore.
-// Flushes active segments cleanly on SIGINT/SIGTERM and dispatches configured EventHooks.
+// Headless 1 Hz sensing daemon driving SensorHub -> StateFusionEngine -> HookRunner -> TimelineStore.
+// Seeds starter events.json if missing and flushes active segments cleanly on SIGINT/SIGTERM.
 
 import Dispatch
 import ExteroCore
@@ -20,6 +20,7 @@ final class DaemonRunner: @unchecked Sendable {
     init(store: TimelineStore, intervalOverride: Double? = nil) {
         self.store = store
         let loaded = store.loadConfig()
+        try? store.seedDefaultEventsIfMissing()
         self.interval = max(0.5, intervalOverride ?? loaded.sampleIntervalSeconds)
         self.hub = SensorHub(config: loaded)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: loaded.bleAwayRSSIThreshold)
@@ -75,7 +76,8 @@ final class DaemonRunner: @unchecked Sendable {
     private func tick() {
         let now = Date()
         let sample = hub.sample(now: now)
-        let (state, events) = engine.process(sample)
+        let state = engine.process(sample)
+        let events = hookRunner.process(state: state)
 
         do {
             try store.writeState(state)
@@ -94,8 +96,6 @@ final class DaemonRunner: @unchecked Sendable {
                 FileHandle.standardError.write(Data("extero: failed to append event: \(error)\n".utf8))
             }
         }
-
-        hookRunner.dispatch(state: state, events: events)
     }
 
     private func flushActiveSegment(at now: Date) {

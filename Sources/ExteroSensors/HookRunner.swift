@@ -1,4 +1,4 @@
-// Serial shell runner with hook hot-reload and state-change tracking for matched EventHooks.
+// Stateful event rule evaluator and serial shell runner with stat-based events.json hot-reload.
 // Lives in ExteroSensors so ExteroCore stays pure Foundation with zero Process side effects.
 
 import ExteroCore
@@ -9,60 +9,103 @@ public final class HookRunner: @unchecked Sendable {
     private static let timerQueue = DispatchQueue(label: "extero.hook.timer", qos: .utility)
     private static let ignoreSIGPIPE: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
 
+    private struct FileStamp: Equatable {
+        let sec: Int
+        let nsec: Int
+        let size: off_t
+        let inode: ino_t
+    }
+
     private let store: TimelineStore
     private let lock = NSLock()
-    private var hooks: [EventHook] = []
-    private var hooksData: Data?
-    private var didLoadHooks = false
-    private var previousState: DesktopState?
+    private var rules: [EventRule] = []
+    private var labelsByID: [String: String] = [:]
+    private var fileStamp: FileStamp?
+    private var didCheckFile = false
+    private var engine = EventEngine()
 
     public init(store: TimelineStore) {
         self.store = store
+        lock.lock()
+        reloadIfNeededUnlocked()
+        lock.unlock()
     }
 
     public func reset() {
         lock.lock()
-        previousState = nil
+        engine.reset()
         lock.unlock()
     }
 
-    public func dispatch(state: DesktopState, events: [StateEvent]) {
+    public func label(for ruleId: String) -> String? {
         lock.lock()
-        let changed = EventHook.hasStateChange(state: state, previousState: previousState)
-        guard !events.isEmpty || changed else {
-            previousState = state
-            lock.unlock()
-            return
-        }
+        defer { lock.unlock() }
+        return labelsByID[ruleId]
+    }
 
-        let raw = store.hooksRawData()
-        if !didLoadHooks || raw != hooksData {
-            didLoadHooks = true
-            hooksData = raw
-            if let decoded = TimelineStore.decodeHooks(raw) {
-                hooks = decoded
+    public func process(state: DesktopState) -> [StateEvent] {
+        lock.lock()
+        reloadIfNeededUnlocked()
+        let matches = engine.evaluate(rules: rules, state: state)
+        lock.unlock()
+
+        var recorded: [StateEvent] = []
+        for match in matches {
+            if match.rule.record {
+                recorded.append(match.event)
+            }
+            if let cmd = match.rule.command, !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Self.dispatch(rule: match.rule, payload: match.payload, store: store)
             }
         }
+        return recorded
+    }
 
-        let matches = EventHook.match(hooks: hooks, events: events, state: state, previousState: previousState)
-        previousState = state
-        lock.unlock()
+    private func reloadIfNeededUnlocked() {
+        let currentStamp = Self.readStamp(path: store.eventsURL.path)
+        guard !didCheckFile || currentStamp != fileStamp else { return }
+        didCheckFile = true
+        fileStamp = currentStamp
 
-        for match in matches {
-            Self.dispatch(hook: match.hook, payload: match.payload, store: store)
+        guard currentStamp != nil else {
+            rules = []
+            labelsByID = [:]
+            return
+        }
+        if let decoded = TimelineStore.decodeEventRules(store.eventsRawData()) {
+            rules = decoded
+            var labels: [String: String] = [:]
+            for rule in decoded {
+                if let label = rule.label, !label.isEmpty {
+                    labels[rule.id] = label
+                }
+            }
+            labelsByID = labels
         }
     }
 
-    public static func dispatch(hook: EventHook, payload: HookPayload, store: TimelineStore) {
+    private static func readStamp(path: String) -> FileStamp? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileStamp(
+            sec: st.st_mtimespec.tv_sec,
+            nsec: st.st_mtimespec.tv_nsec,
+            size: st.st_size,
+            inode: st.st_ino
+        )
+    }
+
+    public static func dispatch(rule: EventRule, payload: EventPayload, store: TimelineStore) {
         execQueue.async {
             guard store.loadConfig().allowHooks else { return }
-            let command = hook.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !command.isEmpty, let data = try? TimelineStore.makeEncoder().encode(payload) else { return }
-            runCommand(hookId: hook.id, command: command, stdinData: data)
+            guard let command = rule.command?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !command.isEmpty,
+                  let data = try? TimelineStore.makeEncoder().encode(payload) else { return }
+            runCommand(ruleId: rule.id, command: command, stdinData: data)
         }
     }
 
-    private static func runCommand(hookId: String, command: String, stdinData: Data) {
+    private static func runCommand(ruleId: String, command: String, stdinData: Data) {
         _ = ignoreSIGPIPE
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -128,14 +171,14 @@ public final class HookRunner: @unchecked Sendable {
             process.waitUntilExit()
             let didTimeout = procState.markExited()
             if didTimeout {
-                writeStderr("extero: hook '\(hookId)' timed out after 15s\n")
+                writeStderr("extero: event rule '\(ruleId)' timed out after 15s\n")
             } else if process.terminationReason == .uncaughtSignal {
-                writeStderr("extero: hook '\(hookId)' terminated by signal \(process.terminationStatus)\n")
+                writeStderr("extero: event rule '\(ruleId)' terminated by signal \(process.terminationStatus)\n")
             } else if process.terminationStatus != 0 {
-                writeStderr("extero: hook '\(hookId)' exited with status \(process.terminationStatus)\n")
+                writeStderr("extero: event rule '\(ruleId)' exited with status \(process.terminationStatus)\n")
             }
         } catch {
-            writeStderr("extero: hook '\(hookId)' failed to launch: \(error.localizedDescription)\n")
+            writeStderr("extero: event rule '\(ruleId)' failed to launch: \(error.localizedDescription)\n")
         }
     }
 

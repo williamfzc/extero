@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     init() {
         let store = TimelineStore(); self.store = store
         let config = store.loadConfig()
+        try? store.seedDefaultEventsIfMissing()
         self.sampleInterval = max(1.0, config.sampleIntervalSeconds)
         self.hub = SensorHub(config: config)
         self.hookRunner = HookRunner(store: store)
@@ -41,7 +42,7 @@ final class AppModel: ObservableObject {
         let today = TimelineStore.dateString(for: Date()); self.currentDay = today
         let day = store.loadDay(dateString: today)
         self.persistedSegments = day.segments; self.persistedEvents = day.events; self.segments = day.segments
-        self.recentEvents = Array(DisplayFormatting.filterDisplayEvents(day.events).suffix(5).reversed())
+        self.recentEvents = Array(day.events.suffix(5).reversed())
         self.summary = DaySummaryBuilder.build(date: today, segments: day.segments, events: day.events)
         self.state = store.readState()
 
@@ -129,7 +130,8 @@ final class AppModel: ObservableObject {
         let now = Date()
         let today = TimelineStore.dateString(for: now)
         let sample = hub.sample(now: now)
-        let (nextState, events) = engine.process(sample)
+        let nextState = engine.process(sample)
+        let events = hookRunner.process(state: nextState)
 
         if nextState.presence != lastPresence {
             lastPresence = nextState.presence
@@ -158,7 +160,6 @@ final class AppModel: ObservableObject {
         }
 
         refreshDisplayState(activeProbes: nextState.activeProbes)
-        hookRunner.dispatch(state: nextState, events: events)
     }
 
     private func flushSegment(at now: Date) {
@@ -183,7 +184,7 @@ final class AppModel: ObservableObject {
             display = TimelineStore.mergeContiguous(display)
         }
         segments = display
-        recentEvents = Array(DisplayFormatting.filterDisplayEvents(persistedEvents).suffix(5).reversed())
+        recentEvents = Array(persistedEvents.suffix(5).reversed())
         summary = DaySummaryBuilder.build(date: currentDay, segments: display, events: persistedEvents, activeProbes: activeProbes)
     }
 
@@ -232,6 +233,10 @@ final class AppModel: ObservableObject {
         if let lid = s.lidAngleDeg, (lid < 90 || items.isEmpty) { items.append(String(format: "开合 %.0f°", lid)) }
         if let rssi = s.bleRSSI { items.append("蓝牙 \(rssi) dBm") }
         return items
+    }
+
+    func eventLabel(for kind: String) -> String {
+        hookRunner.label(for: kind) ?? kind
     }
 
     func formatEventDetail(_ detail: String?) -> String? {

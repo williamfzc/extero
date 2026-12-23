@@ -1,5 +1,5 @@
-// Deterministic fusion engine converting SignalSample streams into factual DesktopState and StateEvents.
-// Pure Swift domain logic emitting only verifiable physical/system transitions with hysteresis.
+// Deterministic fusion engine converting SignalSample streams into factual DesktopState snapshots.
+// Pure Swift domain logic applying hysteresis without hardcoding event rules.
 
 import Foundation
 
@@ -17,7 +17,6 @@ public struct StateFusionEngine: Sendable {
     private var committedOutputClients: [String] = []
     private var previousLocked: Bool = false
     private var bleAwayLatched: Bool = false
-    private var emittedMicEvent: Bool = false
     private var hasProcessedSample: Bool = false
 
     public init(bleAwayRSSIThreshold: Int = -80, debounceTicks: Int = 3) {
@@ -25,7 +24,7 @@ public struct StateFusionEngine: Sendable {
         self.debounceTicks = max(1, debounceTicks)
     }
 
-    public mutating func process(_ sample: SignalSample) -> (DesktopState, [StateEvent]) {
+    public mutating func process(_ sample: SignalSample) -> DesktopState {
         let locked = isLockedOrLoginWindow(sample)
         let hasMic = sample.micInUse || !sample.micClients.isEmpty
         let hasOut = sample.audioPlaying || !sample.audioOutputClients.isEmpty
@@ -38,10 +37,6 @@ public struct StateFusionEngine: Sendable {
         let lidClosed = sample.lidAngleDeg.map { $0 < 25 } ?? false
         let isStrongInstant = (rawPresence == .away && (locked || lidClosed))
             || (previousLocked && !locked && rawPresence == .active)
-        let micDetail = sortedMicClients.isEmpty ? nil : sortedMicClients.joined(separator: ",")
-
-        var events: [StateEvent] = []
-        let previousPresence = currentPresence
 
         if !hasProcessedSample {
             hasProcessedSample = true
@@ -52,21 +47,14 @@ public struct StateFusionEngine: Sendable {
             pendingAudioMode = nil
             pendingAudioTicks = 0
             syncCommittedAudioClients(rawMic: sortedMicClients, rawOut: sortedOutputClients)
-            if rawAudioMode == .duplex {
-                emittedMicEvent = false
-                events.append(StateEvent(timestamp: sample.timestamp, kind: .duplexAudioStarted, toPresence: currentPresence, detail: micDetail))
-            } else if rawAudioMode == .micInput && Self.shouldEmitMicEvent(clients: sortedMicClients) {
-                emittedMicEvent = true
-                events.append(StateEvent(timestamp: sample.timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
-            }
         } else {
             if rawPresence != currentPresence {
                 if isStrongInstant {
-                    commitPresence(rawPresence, from: previousPresence, at: sample.timestamp, events: &events)
+                    commitPresence(rawPresence)
                 } else if pendingPresence == rawPresence {
                     pendingPresenceTicks += 1
                     if pendingPresenceTicks >= debounceTicks {
-                        commitPresence(rawPresence, from: previousPresence, at: sample.timestamp, events: &events)
+                        commitPresence(rawPresence)
                     }
                 } else {
                     pendingPresence = rawPresence
@@ -81,7 +69,7 @@ public struct StateFusionEngine: Sendable {
                 if pendingAudioMode == rawAudioMode {
                     pendingAudioTicks += 1
                     if pendingAudioTicks >= debounceTicks {
-                        commitAudioMode(rawAudioMode, at: sample.timestamp, micDetail: micDetail, events: &events)
+                        commitAudioMode(rawAudioMode)
                     }
                 } else {
                     pendingAudioMode = rawAudioMode
@@ -96,7 +84,7 @@ public struct StateFusionEngine: Sendable {
 
         previousLocked = locked
 
-        let state = DesktopState(
+        return DesktopState(
             timestamp: sample.timestamp,
             presence: currentPresence,
             audioMode: currentAudioMode,
@@ -121,7 +109,6 @@ public struct StateFusionEngine: Sendable {
             activeProbes: activeProbeKinds(sample),
             probeHealths: sample.probeHealths
         )
-        return (state, events)
     }
 
     private mutating func updateBLELatch(_ sample: SignalSample, hasMic: Bool) {
@@ -150,68 +137,16 @@ public struct StateFusionEngine: Sendable {
         }
     }
 
-    private mutating func commitPresence(
-        _ next: PresenceState,
-        from previous: PresenceState,
-        at timestamp: Date,
-        events: inout [StateEvent]
-    ) {
+    private mutating func commitPresence(_ next: PresenceState) {
         currentPresence = next
         pendingPresence = nil
         pendingPresenceTicks = 0
-
-        if (next == .away || next == .carrying) && previous != .away && previous != .carrying {
-            events.append(StateEvent(timestamp: timestamp, kind: .userLeft, fromPresence: previous, toPresence: next))
-        }
-        if (previous == .away || previous == .carrying) && next != .away && next != .carrying {
-            events.append(StateEvent(timestamp: timestamp, kind: .userReturned, fromPresence: previous, toPresence: next))
-        }
-        if next == .carrying && previous != .carrying {
-            events.append(StateEvent(timestamp: timestamp, kind: .carryingStarted, fromPresence: previous, toPresence: next))
-        }
     }
 
-    private mutating func commitAudioMode(
-        _ next: AudioMode,
-        at timestamp: Date,
-        micDetail: String?,
-        events: inout [StateEvent]
-    ) {
-        let prev = currentAudioMode
+    private mutating func commitAudioMode(_ next: AudioMode) {
         currentAudioMode = next
         pendingAudioMode = nil
         pendingAudioTicks = 0
-
-        let rawClients = micDetail.map { $0.split(separator: ",").map(String.init) } ?? []
-        if prev != .duplex && next == .duplex {
-            emittedMicEvent = false
-            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioStarted, toPresence: currentPresence, detail: micDetail))
-            return
-        }
-        if prev == .duplex && next != .duplex {
-            events.append(StateEvent(timestamp: timestamp, kind: .duplexAudioEnded, toPresence: currentPresence))
-            if next == .micInput && Self.shouldEmitMicEvent(clients: rawClients) {
-                emittedMicEvent = true
-                events.append(StateEvent(timestamp: timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
-            }
-            return
-        }
-        if prev != .micInput && next == .micInput && Self.shouldEmitMicEvent(clients: rawClients) {
-            emittedMicEvent = true
-            events.append(StateEvent(timestamp: timestamp, kind: .micStarted, toPresence: currentPresence, detail: micDetail))
-        } else if prev == .micInput && next != .micInput && emittedMicEvent {
-            emittedMicEvent = false
-            events.append(StateEvent(timestamp: timestamp, kind: .micEnded, toPresence: currentPresence))
-        }
-    }
-
-    private static func isInputMethodClient(_ bundleId: String) -> Bool {
-        let lower = bundleId.lowercased()
-        return lower.contains("inputmethod") || lower.contains("dictation")
-    }
-
-    private static func shouldEmitMicEvent(clients: [String]) -> Bool {
-        clients.isEmpty || clients.contains { !isInputMethodClient($0) }
     }
 
     private func isLockedOrLoginWindow(_ sample: SignalSample) -> Bool {

@@ -202,20 +202,15 @@ public struct TimelineSegment: Codable, Sendable, Equatable {
     public var durationSeconds: Double { max(0, end.timeIntervalSince(start)) }
 }
 
-public enum EventKind: String, Codable, Sendable, Equatable {
-    case userLeft, userReturned, carryingStarted
-    case micStarted, micEnded, duplexAudioStarted, duplexAudioEnded
-}
-
 public struct StateEvent: Codable, Sendable, Equatable {
     public var timestamp: Date
-    public var kind: EventKind
+    public var kind: String
     public var fromPresence: PresenceState?
     public var toPresence: PresenceState?
     public var detail: String?
 
     public init(
-        timestamp: Date, kind: EventKind,
+        timestamp: Date, kind: String,
         fromPresence: PresenceState? = nil, toPresence: PresenceState? = nil, detail: String? = nil
     ) {
         self.timestamp = timestamp

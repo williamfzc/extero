@@ -118,30 +118,30 @@ public struct MCPHandler: Sendable {
             let day = store.loadDay(dateString: date)
             return toolJSON(id: id, value: Array(day.events.suffix(limit)))
 
-        case "extero_list_hooks":
+        case "extero_list_event_rules":
             do {
-                return toolJSON(id: id, value: try store.loadHooksOrThrow())
+                return toolJSON(id: id, value: try store.loadEventRulesOrThrow())
             } catch {
                 return makeError(id: id, code: -32603, message: error.localizedDescription)
             }
 
-        case "extero_set_hook":
+        case "extero_set_event_rule":
             do {
-                let hook = try EventHook.fromMCPArguments(args, allowHooks: store.loadConfig().allowHooks)
-                try store.upsertHook(hook)
-                return toolJSON(id: id, value: hook)
+                let rule = try EventRule.fromMCPArguments(args, allowHooks: store.loadConfig().allowHooks)
+                try store.upsertEventRule(rule)
+                return toolJSON(id: id, value: rule)
             } catch {
                 let code = (error as NSError).code == -32602 ? -32602 : -32603
                 return makeError(id: id, code: code, message: error.localizedDescription)
             }
 
-        case "extero_delete_hook":
-            guard let hookId = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !hookId.isEmpty else {
+        case "extero_delete_event_rule":
+            guard let ruleId = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ruleId.isEmpty else {
                 return makeError(id: id, code: -32602, message: "id is required")
             }
             do {
-                let deleted = try store.deleteHook(id: hookId)
-                return toolJSON(id: id, value: DeleteResult(deleted: deleted, id: hookId))
+                let deleted = try store.deleteEventRule(id: ruleId)
+                return toolJSON(id: id, value: DeleteResult(deleted: deleted, id: ruleId))
             } catch {
                 return makeError(id: id, code: -32603, message: error.localizedDescription)
             }
@@ -205,30 +205,31 @@ public struct MCPHandler: Sendable {
                 ]
             ],
             [
-                "name": "extero_list_hooks",
-                "description": "List all configured EventHooks stored in hooks.json.",
+                "name": "extero_list_event_rules",
+                "description": "List all EventRules configured in events.json (starter defaults and agent/user rules share the same format).",
                 "inputSchema": ["type": "object", "properties": [:] as [String: Any]]
             ],
             [
-                "name": "extero_set_hook",
-                "description": "Create or update an EventHook that runs a shell command with HookPayload JSON on stdin.",
+                "name": "extero_set_event_rule",
+                "description": "Create or update an EventRule in events.json. Matches DesktopState fields (presence, audioMode, posture, place, frontmostApp, bundleId, windowTitle, screenLocked, onACPower, idleSeconds, displayCount, keystrokesPerMin, backspaceRatio, appSwitchesPerMin, lidAngleDeg, ambientLight, imuVibrationRMS, bleRSSI, micClients, audioOutputClients) and optionally records StateEvents and/or runs a shell command with EventPayload JSON on stdin.",
                 "inputSchema": [
                     "type": "object",
-                    "required": ["id", "on", "command"],
+                    "required": ["id"],
                     "properties": [
-                        "id": ["type": "string", "description": "Unique hook ID."],
-                        "on": [
-                            "type": "array",
-                            "items": ["type": "string"],
-                            "description": "Event names (userLeft|userReturned|carryingStarted|micStarted|micEnded|duplexAudioStarted|duplexAudioEnded), stateChanged, or * (all events)."
-                        ],
-                        "command": ["type": "string", "description": "Shell command executed via /bin/sh -c with HookPayload JSON on stdin."]
+                        "id": ["type": "string", "description": "Unique rule ID (also written as StateEvent.kind)."],
+                        "label": ["type": "string", "description": "Optional display label shown in UI."],
+                        "edge": ["type": "string", "enum": ["enter", "exit", "change"], "description": "Trigger edge (defaults to change if watch is set, else enter)."],
+                        "when": ["type": "object", "description": "AND-ed field conditions for enter/exit rules: string, array of strings, bool, {\"contains\":\"...\"}, or range {\"lt\":N,\"lte\":N,\"gt\":N,\"gte\":N}."],
+                        "watch": ["type": "array", "items": ["type": "string"], "description": "Field names watched by change rules."],
+                        "holdSeconds": ["type": "number", "description": "Optional duration >= 0 that enter/exit condition must persist before firing."],
+                        "record": ["type": "boolean", "description": "Whether to append matched StateEvents to daily JSONL (default true)."],
+                        "command": ["type": "string", "description": "Optional shell command executed via /bin/sh -c with EventPayload JSON on stdin."]
                     ]
                 ]
             ],
             [
-                "name": "extero_delete_hook",
-                "description": "Delete an EventHook by ID.",
+                "name": "extero_delete_event_rule",
+                "description": "Delete an EventRule by ID from events.json.",
                 "inputSchema": ["type": "object", "required": ["id"], "properties": ["id": ["type": "string"]]]
             ]
         ]

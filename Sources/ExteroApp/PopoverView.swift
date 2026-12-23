@@ -159,7 +159,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             Theme.sectionLabel("最近动态")
             ForEach(Array(model.recentEvents.enumerated()), id: \.offset) { _, evt in
-                Theme.eventRow(evt)
+                Theme.eventRow(evt, label: model.eventLabel(for: evt.kind))
             }
         }
         .padding(.horizontal, Theme.padH)

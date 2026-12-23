@@ -12,7 +12,7 @@ No camera. No microphone recording. No keystroke content. Zero third-party depen
 - **Signal** (`SignalSample`) — normalized 1 Hz reading from whichever probes are currently available.
 - **State** (`DesktopState`) — factual `presence` (`active`, `idle`, `away`, `carrying`), `audioMode` (`none`, `playback`, `micInput`, `duplex`), `posture`, `place`, process-level audio clients, and raw sensor readings.
 - **Segment** (`TimelineSegment`) — contiguous intervals written to `~/.extero/days/YYYY-MM-DD.jsonl`.
-- **Event** (`StateEvent`) — verified physical/system transitions (`userLeft`, `userReturned`, `carryingStarted`, `micStarted`, `micEnded`, `duplexAudioStarted`, `duplexAudioEnded`).
+- **Event** (`StateEvent`) — transitions emitted by user- or agent-editable `EventRule` definitions in `~/.extero/events.json` (starter defaults are ordinary rules with no special privilege).
 
 ## Quick Start
 
@@ -44,8 +44,8 @@ make app
 Data lives locally under `~/.extero` (override via `EXTERO_HOME`):
 - `state.json` — latest factual `DesktopState` (atomic replace).
 - `days/YYYY-MM-DD.jsonl` — append-only segments and events.
-- `hooks.json` — optional event hooks (`id`, `on`, `command`) hot-reloaded on content change; receives `HookPayload` JSON on stdin.
-- `config.json` — optional `trackedBluetoothName`, `bleAwayRSSIThreshold`, `sampleIntervalSeconds`, and `allowHooks` (default `true`).
+- `events.json` — editable `EventRule` list (`id`, `label`, `edge`, `when`/`watch`, `holdSeconds`, `record`, `command`), seeded with 5 starter defaults on first run and hot-reloaded on change; rules with `command` receive `EventPayload` JSON on stdin.
+- `config.json` — optional `trackedBluetoothName`, `bleAwayRSSIThreshold`, `sampleIntervalSeconds`, and `allowHooks` (default `true`, gates rule `command` execution).
 
 Bare CLI invocations safely skip `CMHeadphoneMotionManager` and `CBCentralManager` when `Info.plist` usage descriptions are absent, preventing macOS TCC aborts. Run `dist/Extero.app` to enable AirPods head posture and BLE proximity tracking.
 

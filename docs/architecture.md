@@ -12,14 +12,18 @@ Probes (ExteroSensors)
 StateFusionEngine (ExteroCore — pure Swift, deterministic, zero OS imports)
         │
         ├── DesktopState        (factual state + raw sensor/audio evidence + activeProbes)
-        ├── [StateEvent]        (verified physical/system transitions with hysteresis)
         └── TimelineSegment     (merged contiguous intervals)
+        │
+        ▼
+EventEngine (ExteroCore — 100% driven by events.json, zero privileged built-ins)
+        ├── [StateEvent]        (emitted when rule.record is true)
+        └── EventPayload        (passed on stdin when rule.command is set)
         │
         ▼
 TimelineStore (~/.extero, overridable via EXTERO_HOME)
         ├── state.json          (atomic write via rename)
         ├── days/YYYY-MM-DD.jsonl (append-only DayRecord log)
-        ├── hooks.json          (agent/user EventHooks, hot-reloaded)
+        ├── events.json         (unified EventRules, seeded on first run, hot-reloaded)
         └── config.json         (optional thresholds, BLE target, allowHooks)
         │
         ▼
@@ -40,8 +44,8 @@ Devices and permissions are not always present together. `StateFusionEngine` nev
 
 - `state.json`: latest `DesktopState` JSON, atomically replaced on each tick.
 - `days/YYYY-MM-DD.jsonl`: newline-delimited JSON objects with `"type": "segment"` or `"type": "event"`.
-- `hooks.json`: agent- or user-configured `[EventHook]` entries (`id`, `on`, `command`), hot-reloaded on content change.
-- `config.json`: optional `ExteroConfig` (`sampleIntervalSeconds`, `trackedBluetoothName`, `bleAwayRSSIThreshold`, `allowHooks` defaulting to `true`).
+- `events.json`: unified `[EventRule]` entries (`id`, `label`, `edge`, `when`/`watch`, `holdSeconds`, `record`, `command`). Starter defaults are seeded once on first run if missing and hold no special privilege over agent- or user-authored rules; hot-reloaded on file stat change.
+- `config.json`: optional `ExteroConfig` (`sampleIntervalSeconds`, `trackedBluetoothName`, `bleAwayRSSIThreshold`, `allowHooks` defaulting to `true` and gating `command` execution only).
 
 ## Privacy Boundaries
 
@@ -73,6 +77,6 @@ Tools:
 - `extero_get_timeline` (`date?: YYYY-MM-DD`, `app?: String`) — returns merged `TimelineSegment`s and `StateEvent`s.
 - `extero_get_summary` (`date?: YYYY-MM-DD`, `days?: 1-90`, `startDate?`, `endDate?`) — returns `DaySummary` or multi-day `RangeSummary`.
 - `extero_list_events` (`date?: YYYY-MM-DD`, `limit?: Int`) — returns recent `StateEvent`s.
-- `extero_list_hooks` — lists configured `EventHook`s.
-- `extero_set_hook` (`id`, `on`, `command`) — registers or updates a hook subscribing to event names, `stateChanged`, or `*` (all events); receives `HookPayload` JSON on stdin.
-- `extero_delete_hook` (`id: String`) — deletes an `EventHook`.
+- `extero_list_event_rules` — lists all configured `EventRule`s in `events.json`.
+- `extero_set_event_rule` (`id`, `label?`, `edge?`, `when?`, `watch?`, `holdSeconds?`, `record?`, `command?`) — creates or updates an `EventRule`; rules with `command` receive `EventPayload` JSON on stdin.
+- `extero_delete_event_rule` (`id: String`) — deletes an `EventRule` by ID.

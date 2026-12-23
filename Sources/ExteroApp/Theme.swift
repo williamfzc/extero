@@ -128,13 +128,13 @@ extension Theme {
         .buttonStyle(.plain)
     }
 
-    static func eventRow(_ evt: StateEvent) -> some View {
+    static func eventRow(_ evt: StateEvent, label: String) -> some View {
         HStack(spacing: 8) {
             Text(DisplayFormatting.formatClock(evt.timestamp))
                 .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(faint)
-            Text(DisplayFormatting.eventLabel(evt.kind))
+            Text(label)
                 .font(.system(size: 11))
                 .foregroundStyle(ink)
             Spacer()

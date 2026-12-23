@@ -58,7 +58,7 @@ final class MCPServerTests: XCTestCase {
             bundleId: "com.todesktop.cursor",
             micClients: ["com.bytedance.inputmethod.doubaoime"]
         ))
-        try store.append(event: StateEvent(timestamp: t0, kind: .micStarted, toPresence: .active, detail: "com.bytedance.inputmethod.doubaoime"))
+        try store.append(event: StateEvent(timestamp: t0, kind: "micStarted", toPresence: .active, detail: "com.bytedance.inputmethod.doubaoime"))
 
         // Notification returns nil
         XCTAssertNil(handler.handleLine(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
@@ -114,47 +114,55 @@ final class MCPServerTests: XCTestCase {
         let eventsText = try callTool(handler, id: 6, name: "extero_list_events", args: ["date": date, "limit": 10])
         XCTAssertTrue(eventsText.contains("micStarted"))
 
-        // Hook MCP tools: set, list, delete, validation errors, and allowHooks gate
-        let setText = try callTool(handler, id: 14, name: "extero_set_hook", args: [
+        // Event rule MCP tools: set, list, delete, validation errors, and allowHooks gate
+        let setText = try callTool(handler, id: 14, name: "extero_set_event_rule", args: [
             "id": "meeting-end",
-            "on": ["duplexAudioEnded", "duplexAudioEnded"],
+            "label": "会议结束",
+            "edge": "exit",
+            "when": ["audioMode": "duplex"],
+            "holdSeconds": 5,
             "command": "cat >/dev/null"
         ])
         XCTAssertTrue(setText.contains("meeting-end"))
 
-        let listHooks = try callTool(handler, id: 15, name: "extero_list_hooks", args: [:])
-        XCTAssertTrue(listHooks.contains("duplexAudioEnded"))
+        let listRules = try callTool(handler, id: 15, name: "extero_list_event_rules", args: [:])
+        XCTAssertTrue(listRules.contains("duplex"))
 
-        let delText = try callTool(handler, id: 16, name: "extero_delete_hook", args: ["id": "meeting-end"])
+        let delText = try callTool(handler, id: 16, name: "extero_delete_event_rule", args: ["id": "meeting-end"])
         XCTAssertTrue(delText.contains("\"deleted\":true"))
 
         let invalidPayloads: [[String: Any]] = [
-            ["id": "", "on": ["*"], "command": "echo hi"],
-            ["id": "h1", "on": ["*"], "command": "  "],
-            ["id": "h2", "on": [] as [String], "command": "echo hi"],
-            ["id": "h3", "on": ["notAnEvent"], "command": "echo hi"],
-            ["id": "h4", "on": [123], "command": "echo hi"]
+            ["id": "", "when": ["presence": "away"]],
+            ["id": "r1", "edge": "enter", "when": [:] as [String: Any]],
+            ["id": "r2", "edge": "enter", "when": ["nonexistentField": "x"]],
+            ["id": "r3", "edge": "change", "when": ["presence": "away"]],
+            ["id": "r4", "edge": "enter", "when": ["ambientLight": ["lt": 10]], "holdSeconds": -1]
         ]
         for (idx, badArgs) in invalidPayloads.enumerated() {
             let req = try JSONSerialization.data(withJSONObject: [
                 "jsonrpc": "2.0", "id": 100 + idx, "method": "tools/call",
-                "params": ["name": "extero_set_hook", "arguments": badArgs]
+                "params": ["name": "extero_set_event_rule", "arguments": badArgs]
             ])
             let resp = try decode(handler.handleLine(String(data: req, encoding: .utf8)!))
             XCTAssertEqual((resp["error"] as? [String: Any])?["code"] as? Int, -32602, "Expected -32602 for case \(idx)")
         }
 
-        // allowHooks: false rejects extero_set_hook with -32602
+        // allowHooks: false allows command-less rules and rejects rules with command
         try #"{"allowHooks": false}"#.write(to: store.configURL, atomically: true, encoding: .utf8)
+        let allowedText = try callTool(handler, id: 119, name: "extero_set_event_rule", args: [
+            "id": "dim", "when": ["ambientLight": ["lt": 15]]
+        ])
+        XCTAssertTrue(allowedText.contains("dim"))
+
         let blockedReq = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "id": 120, "method": "tools/call",
-            "params": ["name": "extero_set_hook", "arguments": ["id": "h5", "on": ["*"], "command": "echo hi"]]
+            "params": ["name": "extero_set_event_rule", "arguments": ["id": "r5", "when": ["presence": "away"], "command": "echo hi"]]
         ])
         let blockedResp = try decode(handler.handleLine(String(data: blockedReq, encoding: .utf8)!))
         XCTAssertEqual((blockedResp["error"] as? [String: Any])?["code"] as? Int, -32602)
     }
 
-    func testListHooksReturnsInternalErrorOnCorruptFile() throws {
+    func testListEventRulesReturnsInternalErrorOnCorruptFile() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("extero-mcp-corrupt-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -163,11 +171,11 @@ final class MCPServerTests: XCTestCase {
         let store = TimelineStore(homeURL: url)
         let handler = MCPHandler(store: store, version: "0.1.0")
 
-        let emptyText = try callTool(handler, id: 1, name: "extero_list_hooks", args: [:])
+        let emptyText = try callTool(handler, id: 1, name: "extero_list_event_rules", args: [:])
         XCTAssertEqual(emptyText, "[]")
 
-        try "{corrupt json".write(to: store.hooksURL, atomically: true, encoding: .utf8)
-        let errResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extero_list_hooks","arguments":{}}}"#))
+        try "{corrupt json".write(to: store.eventsURL, atomically: true, encoding: .utf8)
+        let errResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extero_list_event_rules","arguments":{}}}"#))
         XCTAssertEqual((errResp["error"] as? [String: Any])?["code"] as? Int, -32603)
     }
 

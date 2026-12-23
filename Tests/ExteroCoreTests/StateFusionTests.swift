@@ -1,5 +1,5 @@
 // Contract tests for StateFusionEngine: factual presence, audioMode, hysteresis, and raw evidence.
-// Verifies pure domain transitions with zero OS or hardware dependencies.
+// Verifies pure DesktopState fusion with zero OS, hardware, or hardcoded event dependencies.
 
 import ExteroCore
 import Foundation
@@ -10,22 +10,19 @@ final class StateFusionTests: XCTestCase {
 
     func testScreenLockAndLoginWindowTriggerAwayImmediately() {
         var engine = StateFusionEngine(debounceTicks: 3)
-        let (s1, e1) = engine.process(SignalSample(timestamp: t0, frontmostApp: "Xcode", idleSeconds: 1))
+        let s1 = engine.process(SignalSample(timestamp: t0, frontmostApp: "Xcode", idleSeconds: 1))
         XCTAssertEqual(s1.presence, .active)
-        XCTAssertTrue(e1.isEmpty)
 
-        let (s2, e2) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), screenLocked: true, idleSeconds: 2))
+        let s2 = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), screenLocked: true, idleSeconds: 2))
         XCTAssertEqual(s2.presence, .away)
         XCTAssertTrue(s2.screenLocked)
-        XCTAssertEqual(e2.map(\.kind), [.userLeft])
 
         // Explicit unlock with active input returns immediately
-        let (s3, e3) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), screenLocked: false, idleSeconds: 0))
+        let s3 = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), screenLocked: false, idleSeconds: 0))
         XCTAssertEqual(s3.presence, .active)
-        XCTAssertEqual(e3.map(\.kind), [.userReturned])
 
         // loginwindow triggers away immediately even when screenLocked is false
-        let (s4, e4) = engine.process(SignalSample(
+        let s4 = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(3),
             frontmostApp: "loginwindow",
             bundleId: "com.apple.loginwindow",
@@ -34,43 +31,37 @@ final class StateFusionTests: XCTestCase {
         ))
         XCTAssertEqual(s4.presence, .away)
         XCTAssertTrue(s4.screenLocked)
-        XCTAssertEqual(e4.map(\.kind), [.userLeft])
     }
 
     func testLidCloseTriggersAwayImmediatelyAndCarryingSpikeIsDebounced() {
         var engine = StateFusionEngine(debounceTicks: 3)
         _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 0, lidAngleDeg: 110))
-        let (s2, e2) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 0, lidAngleDeg: 15))
+        let s2 = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 0, lidAngleDeg: 15))
         XCTAssertEqual(s2.presence, .away)
-        XCTAssertEqual(e2.map(\.kind), [.userLeft])
 
         // A single-tick IMU carrying spike while lid is closed must not bypass debounce
-        let (spike, spikeEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 1, imuCarrying: true, lidAngleDeg: 0))
+        let spike = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 1, imuCarrying: true, lidAngleDeg: 0))
         XCTAssertEqual(spike.presence, .away)
-        XCTAssertTrue(spikeEvents.isEmpty)
     }
 
     func testStationaryIdleTransitionsToIdleThenAway() {
         var engine = StateFusionEngine(debounceTicks: 2)
-        let (s0, _) = engine.process(SignalSample(timestamp: t0, idleSeconds: 5, imuVibrationRMS: 0.001))
+        let s0 = engine.process(SignalSample(timestamp: t0, idleSeconds: 5, imuVibrationRMS: 0.001))
         XCTAssertEqual(s0.presence, .active)
 
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 30, imuVibrationRMS: 0.001))
-        let (s2, e2) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 31, imuVibrationRMS: 0.001))
+        let s2 = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 31, imuVibrationRMS: 0.001))
         XCTAssertEqual(s2.presence, .idle)
-        XCTAssertTrue(e2.isEmpty)
 
         // Vibration >= 0.015 keeps state at .idle even when idleSeconds >= 120
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(3), idleSeconds: 130, imuVibrationRMS: 0.02))
-        let (vib, vibEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 131, imuVibrationRMS: 0.02))
+        let vib = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 131, imuVibrationRMS: 0.02))
         XCTAssertEqual(vib.presence, .idle)
-        XCTAssertTrue(vibEvents.isEmpty)
 
         // Stationary desk with idleSeconds >= 120 transitions to .away
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(5), idleSeconds: 132, imuVibrationRMS: 0.001))
-        let (away, awayEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(6), idleSeconds: 133, imuVibrationRMS: 0.001))
+        let away = engine.process(SignalSample(timestamp: t0.addingTimeInterval(6), idleSeconds: 133, imuVibrationRMS: 0.001))
         XCTAssertEqual(away.presence, .away)
-        XCTAssertEqual(awayEvents.map(\.kind), [.userLeft])
     }
 
     func testVoiceInputDuringIdleStaysActiveAndMicClientsAreLatched() {
@@ -78,7 +69,7 @@ final class StateFusionTests: XCTestCase {
         _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 30))
 
         // First tick debounces both audioMode and micClients (no contradiction)
-        let (tick1, e1) = engine.process(SignalSample(
+        let tick1 = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(1),
             idleSeconds: 31,
             micInUse: true,
@@ -87,9 +78,8 @@ final class StateFusionTests: XCTestCase {
         ))
         XCTAssertEqual(tick1.audioMode, .none)
         XCTAssertTrue(tick1.micClients.isEmpty)
-        XCTAssertTrue(e1.isEmpty)
 
-        let (tick2, e2) = engine.process(SignalSample(
+        let tick2 = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(2),
             idleSeconds: 32,
             micInUse: true,
@@ -99,10 +89,9 @@ final class StateFusionTests: XCTestCase {
         XCTAssertEqual(tick2.presence, .active)
         XCTAssertEqual(tick2.audioMode, .micInput)
         XCTAssertEqual(tick2.micClients, ["com.bytedance.inputmethod.doubaoime"])
-        XCTAssertTrue(e2.isEmpty)
 
         // First ramp-down tick preserves committed micClients until audioMode transitions
-        let (down1, down1Events) = engine.process(SignalSample(
+        let down1 = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(3),
             idleSeconds: 33,
             micInUse: false,
@@ -111,9 +100,8 @@ final class StateFusionTests: XCTestCase {
         ))
         XCTAssertEqual(down1.audioMode, .micInput)
         XCTAssertEqual(down1.micClients, ["com.bytedance.inputmethod.doubaoime"])
-        XCTAssertTrue(down1Events.isEmpty)
 
-        let (down2, down2Events) = engine.process(SignalSample(
+        let down2 = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(4),
             idleSeconds: 34,
             micInUse: false,
@@ -122,30 +110,13 @@ final class StateFusionTests: XCTestCase {
         ))
         XCTAssertEqual(down2.audioMode, .none)
         XCTAssertTrue(down2.micClients.isEmpty)
-        XCTAssertTrue(down2Events.isEmpty)
-    }
-
-    func testNonIMEMicEmitsMicStartedAndEnded() {
-        var engine = StateFusionEngine(debounceTicks: 2)
-        _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 0))
-
-        _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 0, micInUse: true, micClients: ["com.apple.VoiceMemos"]))
-        let (on, onEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 0, micInUse: true, micClients: ["com.apple.VoiceMemos"]))
-        XCTAssertEqual(on.audioMode, .micInput)
-        XCTAssertEqual(onEvents.map(\.kind), [.micStarted])
-        XCTAssertEqual(onEvents.first?.detail, "com.apple.VoiceMemos")
-
-        _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(3), idleSeconds: 0))
-        let (off, offEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 0))
-        XCTAssertEqual(off.audioMode, .none)
-        XCTAssertEqual(offEvents.map(\.kind), [.micEnded])
     }
 
     func testDuplexAudioDebouncedStartAndEnd() {
         var engine = StateFusionEngine(debounceTicks: 2)
         _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 0))
 
-        let (blip, blipEvents) = engine.process(SignalSample(
+        let blip = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(1),
             idleSeconds: 5,
             micInUse: true,
@@ -154,9 +125,8 @@ final class StateFusionTests: XCTestCase {
             audioOutputClients: ["com.electron.lark"]
         ))
         XCTAssertEqual(blip.audioMode, .none)
-        XCTAssertTrue(blipEvents.isEmpty)
 
-        let (on, onEvents) = engine.process(SignalSample(
+        let on = engine.process(SignalSample(
             timestamp: t0.addingTimeInterval(2),
             idleSeconds: 6,
             micInUse: true,
@@ -165,36 +135,31 @@ final class StateFusionTests: XCTestCase {
             audioOutputClients: ["com.electron.lark"]
         ))
         XCTAssertEqual(on.audioMode, .duplex)
-        XCTAssertEqual(onEvents.map(\.kind), [.duplexAudioStarted])
-        XCTAssertEqual(onEvents.first?.detail, "com.electron.lark")
+        XCTAssertEqual(on.micClients, ["com.electron.lark"])
 
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(3), idleSeconds: 0))
-        let (off, offEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 0))
+        let off = engine.process(SignalSample(timestamp: t0.addingTimeInterval(4), idleSeconds: 0))
         XCTAssertEqual(off.audioMode, .none)
-        XCTAssertEqual(offEvents.map(\.kind), [.duplexAudioEnded])
+        XCTAssertTrue(off.micClients.isEmpty)
     }
 
-    func testBLEAwayOutOfRangeDoesNotEmitSpuriousReturn() {
+    func testBLEAwayOutOfRangeStaysAwayAndCarryingTransitions() {
         var engine = StateFusionEngine(bleAwayRSSIThreshold: -80, debounceTicks: 2)
         _ = engine.process(SignalSample(timestamp: t0, idleSeconds: 0, bleRSSI: -55))
 
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(1), idleSeconds: 20, bleRSSI: -88))
-        let (awayState, awayEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 21, bleRSSI: -90))
+        let awayState = engine.process(SignalSample(timestamp: t0.addingTimeInterval(2), idleSeconds: 21, bleRSSI: -90))
         XCTAssertEqual(awayState.presence, .away)
-        XCTAssertEqual(awayEvents.map(\.kind), [.userLeft])
 
-        // Phone goes out of range (rssi == nil) — must stay .away without spurious userReturned
+        // Phone goes out of range (rssi == nil) — must stay .away
         let outOfRangeHealth = [ProbeHealth(kind: .ble, status: .idle, detail: "Target out of range")]
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(20), idleSeconds: 40, bleRSSI: nil, probeHealths: outOfRangeHealth))
-        let (stillAway, stillEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(21), idleSeconds: 41, bleRSSI: nil, probeHealths: outOfRangeHealth))
+        let stillAway = engine.process(SignalSample(timestamp: t0.addingTimeInterval(21), idleSeconds: 41, bleRSSI: nil, probeHealths: outOfRangeHealth))
         XCTAssertEqual(stillAway.presence, .away)
-        XCTAssertTrue(stillEvents.isEmpty)
 
-        // Carrying transition still fires
         _ = engine.process(SignalSample(timestamp: t0.addingTimeInterval(22), idleSeconds: 42, imuCarrying: true))
-        let (carrying, carryEvents) = engine.process(SignalSample(timestamp: t0.addingTimeInterval(23), idleSeconds: 43, imuCarrying: true))
+        let carrying = engine.process(SignalSample(timestamp: t0.addingTimeInterval(23), idleSeconds: 43, imuCarrying: true))
         XCTAssertEqual(carrying.presence, .carrying)
-        XCTAssertEqual(carryEvents.map(\.kind), [.carryingStarted])
     }
 
     func testDesktopStatePreservesObservationEvidence() {
@@ -225,7 +190,7 @@ final class StateFusionTests: XCTestCase {
                 ProbeHealth(kind: .airpods, status: .idle)
             ]
         )
-        let (state, _) = engine.process(sample)
+        let state = engine.process(sample)
         XCTAssertEqual(state.idleSeconds, 3.5)
         XCTAssertEqual(state.frontmostApp, "Cursor")
         XCTAssertEqual(state.bundleId, "com.todesktop.cursor")

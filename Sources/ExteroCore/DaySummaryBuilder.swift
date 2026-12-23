@@ -125,7 +125,7 @@ public enum DaySummaryBuilder {
             .prefix(8)
 
         var eventCounts: [String: Int] = [:]
-        for evt in events { eventCounts[evt.kind.rawValue, default: 0] += 1 }
+        for evt in events { eventCounts[evt.kind, default: 0] += 1 }
 
         return DaySummary(
             date: date, totalTrackedSeconds: total, activeSeconds: active,

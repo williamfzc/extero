@@ -67,7 +67,7 @@ func printUsage() {
       extero status [--json]                Print latest fused DesktopState
       extero timeline [--date YYYY-MM-DD] [--app <name>] [--json]
       extero summary [--date YYYY-MM-DD] [--days <N>] [--json]
-      extero hooks [list|set <id> <triggers> <cmd>|delete <id>] [--json]
+      extero events [list|set <json>|delete <id>|reset] [--json]
       extero mcp                            Run JSON-RPC 2.0 stdio MCP server
       extero --version                      Print version
     """)
@@ -126,7 +126,7 @@ case "status":
         let config = store.loadConfig()
         let hub = SensorHub(config: config)
         var engine = StateFusionEngine(bleAwayRSSIThreshold: config.bleAwayRSSIThreshold)
-        state = engine.process(hub.probeOnce(dwellSeconds: 0.6)).0
+        state = engine.process(hub.probeOnce(dwellSeconds: 0.6))
     }
     if wantJSON {
         printJSON(state)
@@ -175,7 +175,7 @@ case "timeline":
                 print("Events:")
                 for evt in day.events {
                     let detail = evt.detail.map { " — \($0)" } ?? ""
-                    print("  \(formatTime(evt.timestamp))  \(evt.kind.rawValue)\(detail)")
+                    print("  \(formatTime(evt.timestamp))  \(evt.kind)\(detail)")
                 }
             }
         }
@@ -238,36 +238,55 @@ case "summary":
         }
     }
 
-case "hooks":
+case "events":
     let rest = args.dropFirst().filter { $0 != "--json" }
     let sub = rest.first ?? "list"
     switch sub {
     case "list":
-        let hooks = store.loadHooks()
-        if wantJSON { printJSON(hooks) }
-        else if hooks.isEmpty { print("No hooks configured.") }
-        else { for h in hooks { print("  \(h.id)  [\(h.on.joined(separator: ","))]  \(h.command)") } }
-    case "set":
-        guard rest.count >= 4 else { FileHandle.standardError.write(Data("Usage: extero hooks set <id> <triggers> <command...>\n".utf8)); exit(1) }
-        let triggers = rest[2].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-        let cmd = rest.dropFirst(3).joined(separator: " ")
         do {
-            let hook = try EventHook.fromMCPArguments(["id": rest[1], "on": triggers, "command": cmd], allowHooks: store.loadConfig().allowHooks)
-            try store.upsertHook(hook)
-            if wantJSON { printJSON(hook) } else { print("Saved hook \(hook.id) [\(hook.on.joined(separator: ","))]") }
+            let rules = try store.loadEventRulesOrThrow()
+            if wantJSON { printJSON(rules) }
+            else if rules.isEmpty { print("No event rules configured.") }
+            else {
+                for r in rules {
+                    let lbl = r.label.map { " (\($0))" } ?? ""
+                    let cmd = r.command.map { " -> \($0)" } ?? ""
+                    print("  \(r.id)\(lbl)  [\(r.edge.rawValue)]\(r.record ? "" : " no-record")\(cmd)")
+                }
+            }
         } catch {
-            FileHandle.standardError.write(Data("Failed to set hook: \(error.localizedDescription)\n".utf8)); exit(1)
+            FileHandle.standardError.write(Data("Failed to load event rules: \(error.localizedDescription)\n".utf8)); exit(1)
+        }
+    case "set":
+        guard rest.count >= 2 else { FileHandle.standardError.write(Data("Usage: extero events set <json>\n".utf8)); exit(1) }
+        do {
+            guard let data = rest[1].data(using: .utf8),
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                FileHandle.standardError.write(Data("Expected a JSON object for event rule.\n".utf8)); exit(1)
+            }
+            let rule = try EventRule.fromMCPArguments(obj, allowHooks: store.loadConfig().allowHooks)
+            try store.upsertEventRule(rule)
+            if wantJSON { printJSON(rule) } else { print("Saved event rule \(rule.id) [\(rule.edge.rawValue)]") }
+        } catch {
+            FileHandle.standardError.write(Data("Failed to set event rule: \(error.localizedDescription)\n".utf8)); exit(1)
         }
     case "delete":
-        guard rest.count >= 2 else { FileHandle.standardError.write(Data("Usage: extero hooks delete <id>\n".utf8)); exit(1) }
+        guard rest.count >= 2 else { FileHandle.standardError.write(Data("Usage: extero events delete <id>\n".utf8)); exit(1) }
         do {
-            let ok = try store.deleteHook(id: rest[1])
+            let ok = try store.deleteEventRule(id: rest[1])
             print(ok ? "Deleted \(rest[1])" : "Not found: \(rest[1])")
         } catch {
-            FileHandle.standardError.write(Data("Failed to delete hook: \(error.localizedDescription)\n".utf8)); exit(1)
+            FileHandle.standardError.write(Data("Failed to delete event rule: \(error.localizedDescription)\n".utf8)); exit(1)
+        }
+    case "reset":
+        do {
+            try store.resetEventRulesToDefaults()
+            print("Reset events.json to starter defaults (\(EventRule.starterDefaults.count) rules).")
+        } catch {
+            FileHandle.standardError.write(Data("Failed to reset event rules: \(error.localizedDescription)\n".utf8)); exit(1)
         }
     default:
-        FileHandle.standardError.write(Data("Unknown hooks subcommand: \(sub)\n".utf8)); exit(1)
+        FileHandle.standardError.write(Data("Unknown events subcommand: \(sub)\n".utf8)); exit(1)
     }
 
 case "mcp":

@@ -58,14 +58,6 @@ enum DisplayFormatting {
         }
     }
 
-    static func eventLabel(_ kind: EventKind) -> String {
-        switch kind {
-        case .userLeft: "离开工位"; case .userReturned: "回到工位"; case .carryingStarted: "拿起电脑"
-        case .micStarted: "开始用麦"; case .micEnded: "结束用麦"
-        case .duplexAudioStarted: "开始通话"; case .duplexAudioEnded: "通话结束"
-        }
-    }
-
     static func friendlyClientName(_ bundleId: String) -> String {
         let lower = bundleId.lowercased()
         let known: [(String, String)] = [
@@ -95,25 +87,6 @@ enum DisplayFormatting {
             return "\(prefix) · \(friendlyClientName(first))"
         case .playback: return outputClients.first.map { "播放 · \(friendlyClientName($0))" } ?? "播放"
         case .none: return nil
-        }
-    }
-
-    static func filterDisplayEvents(_ events: [StateEvent]) -> [StateEvent] {
-        let duplexTimes = Set(events.filter { $0.kind == .duplexAudioStarted || $0.kind == .duplexAudioEnded }.map(\.timestamp))
-        var hideNextMicEnd = false
-        return events.filter { evt in
-            if evt.kind == .micStarted {
-                let clients = (evt.detail ?? "").split(separator: ",").map { $0.lowercased() }
-                let hide = (!clients.isEmpty && clients.allSatisfy { $0.contains("inputmethod") || $0.contains("dictation") }) || duplexTimes.contains(evt.timestamp)
-                hideNextMicEnd = hide
-                return !hide
-            }
-            if evt.kind == .micEnded {
-                let hide = hideNextMicEnd || duplexTimes.contains(evt.timestamp)
-                hideNextMicEnd = false
-                return !hide
-            }
-            return true
         }
     }
 

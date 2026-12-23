@@ -51,7 +51,7 @@ final class TimelineStoreTests: XCTestCase {
         XCTAssertFalse(TimelineStore.isValidDateString("2026-1-1"))
 
         let store = try makeTempStore()
-        let evt = StateEvent(timestamp: Date(timeIntervalSince1970: 1_700_000_000), kind: .userLeft)
+        let evt = StateEvent(timestamp: Date(timeIntervalSince1970: 1_700_000_000), kind: "userLeft")
         XCTAssertThrowsError(try store.append(record: .event(evt), dateString: "../../escape"))
     }
 
@@ -70,8 +70,8 @@ final class TimelineStoreTests: XCTestCase {
         try store.append(segment: TimelineSegment(start: t0.addingTimeInterval(2200), end: t0.addingTimeInterval(2400), presence: .away, audioMode: .none, place: .unknown, frontmostApp: "loginwindow"))
         // Returning from away to a different app must not increment appSwitchCount
         try store.append(segment: TimelineSegment(start: t0.addingTimeInterval(2400), end: t0.addingTimeInterval(2500), presence: .active, audioMode: .none, place: .deskDocked, frontmostApp: "Terminal"))
-        try store.append(event: StateEvent(timestamp: t0.addingTimeInterval(1200), kind: .duplexAudioStarted, toPresence: .active, detail: "us.zoom.xos"))
-        try store.append(event: StateEvent(timestamp: t0.addingTimeInterval(2100), kind: .userLeft, toPresence: .away))
+        try store.append(event: StateEvent(timestamp: t0.addingTimeInterval(1200), kind: "duplexAudioStarted", toPresence: .active, detail: "us.zoom.xos"))
+        try store.append(event: StateEvent(timestamp: t0.addingTimeInterval(2100), kind: "userLeft", toPresence: .away))
 
         let reloaded = TimelineStore(homeURL: store.homeURL)
         let day = reloaded.loadDay(dateString: date)
@@ -132,7 +132,7 @@ final class TimelineStoreTests: XCTestCase {
         try store.append(segment: TimelineSegment(start: d1, end: d1.addingTimeInterval(600), presence: .active, audioMode: .none, frontmostApp: "Xcode"))
         try store.append(segment: TimelineSegment(start: d2, end: d2.addingTimeInterval(300), presence: .active, audioMode: .duplex, frontmostApp: "Zoom"))
         try store.append(segment: TimelineSegment(start: d2.addingTimeInterval(300), end: d2.addingTimeInterval(420), presence: .away, audioMode: .none, frontmostApp: "loginwindow"))
-        try store.append(event: StateEvent(timestamp: d2, kind: .duplexAudioStarted, detail: "us.zoom.xos"))
+        try store.append(event: StateEvent(timestamp: d2, kind: "duplexAudioStarted", detail: "us.zoom.xos"))
 
         XCTAssertEqual(store.listDates(), ["2026-12-21", "2026-12-22"])
         let dates = DaySummaryBuilder.datesBetween(start: "2026-12-21", end: "2026-12-23", calendar: cal)

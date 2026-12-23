@@ -238,7 +238,7 @@ struct DetailWindowView: View {
     }
 
     @ViewBuilder private var eventsList: some View {
-        let filtered = DisplayFormatting.filterDisplayEvents(dayEvents).filter { evt in
+        let filtered = dayEvents.filter { evt in
             selectedHour.map { Calendar.current.component(.hour, from: evt.timestamp) == $0 } ?? true
         }
         if filtered.isEmpty {
@@ -247,7 +247,7 @@ struct DetailWindowView: View {
             ScrollView {
                 LazyVStack(spacing: 4) {
                     ForEach(Array(filtered.reversed().enumerated()), id: \.offset) { _, evt in
-                        Theme.eventRow(evt).padding(.vertical, 2)
+                        Theme.eventRow(evt, label: model.eventLabel(for: evt.kind)).padding(.vertical, 2)
                     }
                 }
             }
