@@ -62,6 +62,22 @@ public struct RangeSummary: Codable, Sendable, Equatable {
     public var topApps: [AppDuration]
     public var eventCounts: [String: Int]
     public var days: [DaySummary]
+
+    public init(
+        startDate: String, endDate: String, daysCount: Int, trackedDays: Int,
+        totalTrackedSeconds: Double, activeSeconds: Double, idleSeconds: Double,
+        awaySeconds: Double, micSeconds: Double, duplexAudioSeconds: Double,
+        appSwitchCount: Int, topApps: [AppDuration], eventCounts: [String: Int],
+        days: [DaySummary]
+    ) {
+        self.startDate = startDate; self.endDate = endDate
+        self.daysCount = daysCount; self.trackedDays = trackedDays
+        self.totalTrackedSeconds = totalTrackedSeconds; self.activeSeconds = activeSeconds
+        self.idleSeconds = idleSeconds; self.awaySeconds = awaySeconds
+        self.micSeconds = micSeconds; self.duplexAudioSeconds = duplexAudioSeconds
+        self.appSwitchCount = appSwitchCount; self.topApps = topApps
+        self.eventCounts = eventCounts; self.days = days
+    }
 }
 
 public struct HourlyBucket: Codable, Sendable, Equatable {
@@ -152,36 +168,25 @@ public enum DaySummaryBuilder {
         return dates
     }
 
-    public static func buildRange(
-        dates: [String],
-        store: TimelineStore,
-        liveToday: (date: String, segments: [TimelineSegment], events: [StateEvent])? = nil
-    ) -> RangeSummary {
-        var summaries: [DaySummary] = []
-        var appTotals: [String: Double] = [:]
+    public static func aggregate(days: [DaySummary], appTotals explicitAppTotals: [String: Double]? = nil) -> RangeSummary {
+        var appTotals = explicitAppTotals ?? [:]
         var eventCounts: [String: Int] = [:]
         var total = 0.0, active = 0.0, idle = 0.0, away = 0.0, mic = 0.0, duplex = 0.0
         var switches = 0, trackedDays = 0
 
-        for date in dates {
-            let daySummary: DaySummary
-            if let live = liveToday, live.date == date {
-                daySummary = build(date: date, segments: live.segments, events: live.events)
-            } else {
-                let day = store.loadDay(dateString: date)
-                daySummary = build(date: date, segments: day.segments, events: day.events)
+        for day in days {
+            if day.totalTrackedSeconds > 0 { trackedDays += 1 }
+            total += day.totalTrackedSeconds
+            active += day.activeSeconds
+            idle += day.idleSeconds
+            away += day.awaySeconds
+            mic += day.micSeconds
+            duplex += day.duplexAudioSeconds
+            switches += day.appSwitchCount
+            if explicitAppTotals == nil {
+                for item in day.topApps { appTotals[item.app, default: 0] += item.seconds }
             }
-            if daySummary.totalTrackedSeconds > 0 { trackedDays += 1 }
-            total += daySummary.totalTrackedSeconds
-            active += daySummary.activeSeconds
-            idle += daySummary.idleSeconds
-            away += daySummary.awaySeconds
-            mic += daySummary.micSeconds
-            duplex += daySummary.duplexAudioSeconds
-            switches += daySummary.appSwitchCount
-            for item in daySummary.topApps { appTotals[item.app, default: 0] += item.seconds }
-            for (k, v) in daySummary.eventCounts { eventCounts[k, default: 0] += v }
-            summaries.append(daySummary)
+            for (k, v) in day.eventCounts { eventCounts[k, default: 0] += v }
         }
 
         let topApps = appTotals
@@ -190,9 +195,9 @@ public enum DaySummaryBuilder {
             .prefix(12)
 
         return RangeSummary(
-            startDate: dates.first ?? "",
-            endDate: dates.last ?? "",
-            daysCount: dates.count,
+            startDate: days.first?.date ?? "",
+            endDate: days.last?.date ?? "",
+            daysCount: days.count,
             trackedDays: trackedDays,
             totalTrackedSeconds: total,
             activeSeconds: active,
@@ -203,8 +208,38 @@ public enum DaySummaryBuilder {
             appSwitchCount: switches,
             topApps: Array(topApps),
             eventCounts: eventCounts,
-            days: summaries
+            days: days
         )
+    }
+
+    public static func buildRange(
+        dates: [String],
+        store: TimelineStore,
+        liveToday: (date: String, segments: [TimelineSegment], events: [StateEvent])? = nil
+    ) -> RangeSummary {
+        var summaries: [DaySummary] = []
+        var appTotals: [String: Double] = [:]
+
+        for date in dates {
+            let segments: [TimelineSegment]
+            let events: [StateEvent]
+            if let live = liveToday, live.date == date {
+                segments = live.segments
+                events = live.events
+            } else {
+                let day = store.loadDay(dateString: date)
+                segments = day.segments
+                events = day.events
+            }
+            summaries.append(build(date: date, segments: segments, events: events))
+            for seg in segments where seg.presence != .away && seg.presence != .carrying {
+                if let app = seg.frontmostApp, !app.isEmpty {
+                    appTotals[app, default: 0] += seg.durationSeconds
+                }
+            }
+        }
+
+        return aggregate(days: summaries, appTotals: appTotals)
     }
 
     public static func hourlyBreakdown(segments: [TimelineSegment], calendar: Calendar = .current) -> [HourlyBucket] {

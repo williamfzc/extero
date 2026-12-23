@@ -1,5 +1,5 @@
 // Entrypoint for Extero.app, a minimalist macOS menu bar utility wrapping ExteroCore and ExteroSensors.
-// Exposes MenuBarExtra (.window) plus an on-demand History & Drill-Down window.
+// Exposes MenuBarExtra (.window) plus an on-demand History window.
 
 import SwiftUI
 
@@ -11,14 +11,20 @@ struct ExteroMenuBarApp: App {
         MenuBarExtra {
             PopoverView(model: model)
         } label: {
-            Image(systemName: model.needsAttention ? "circle.badge.exclamationmark" : "circle.dashed")
+            Image(systemName: menuBarIcon)
                 .accessibilityLabel("Extero")
         }
         .menuBarExtraStyle(.window)
 
-        Window("Extero · 历史与下钻", id: "detail") {
+        Window("Extero · 历史记录", id: "detail") {
             DetailWindowView(model: model)
         }
         .defaultSize(width: 720, height: 560)
+    }
+
+    private var menuBarIcon: String {
+        if model.isPaused { return "pause.circle" }
+        if model.needsAttention { return "circle.badge.exclamationmark" }
+        return "circle.dashed"
     }
 }

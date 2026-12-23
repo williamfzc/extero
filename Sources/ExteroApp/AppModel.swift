@@ -18,19 +18,15 @@ final class AppModel: ObservableObject {
 
     let store: TimelineStore
     private let hub: SensorHub
+    private let hookRunner: HookRunner
     private var engine: StateFusionEngine
     private var tracker = SegmentTracker(checkpointSeconds: 30)
-    private var hooks: [EventHook] = []
-    private var hooksData: Data?
-    private var didLoadHooks = false
-    private var previousState: DesktopState?
     private var timer: Timer?
     private var sampleInterval: Double
     private var currentDay: String
     private var persistedSegments: [TimelineSegment] = []
     private var persistedEvents: [StateEvent] = []
     private var lastPresence: PresenceState?
-    private var lastAudioMode: AudioMode?
     private var termObservers: [NSObjectProtocol] = []
     private var didShutdown = false
 
@@ -39,6 +35,7 @@ final class AppModel: ObservableObject {
         let config = store.loadConfig()
         self.sampleInterval = max(1.0, config.sampleIntervalSeconds)
         self.hub = SensorHub(config: config)
+        self.hookRunner = HookRunner(store: store)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: config.bleAwayRSSIThreshold)
 
         let today = TimelineStore.dateString(for: Date()); self.currentDay = today
@@ -65,7 +62,7 @@ final class AppModel: ObservableObject {
             timer = nil
             flushSegment(at: Date())
             hub.stop()
-            previousState = nil
+            hookRunner.reset()
             stateStartedAt = Date()
         } else {
             stateStartedAt = Date()
@@ -89,6 +86,19 @@ final class AppModel: ObservableObject {
     func openHomeFolder() {
         try? store.ensureDirectories()
         NSWorkspace.shared.open(store.homeURL)
+    }
+
+    func openPrivacySettings(for kind: ProbeKind) {
+        let anchor = switch kind {
+        case .ble: "Privacy_Bluetooth"
+        case .workspace, .input: "Privacy_Accessibility"
+        case .imu, .lid, .als: "Privacy_ListenEvent"
+        case .airpods: "Privacy_Motion"
+        case .audio: "Privacy_Microphone"
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func shutdown() {
@@ -121,9 +131,8 @@ final class AppModel: ObservableObject {
         let sample = hub.sample(now: now)
         let (nextState, events) = engine.process(sample)
 
-        if nextState.presence != lastPresence || nextState.audioMode != lastAudioMode {
+        if nextState.presence != lastPresence {
             lastPresence = nextState.presence
-            lastAudioMode = nextState.audioMode
             stateStartedAt = now
         }
 
@@ -149,20 +158,7 @@ final class AppModel: ObservableObject {
         }
 
         refreshDisplayState(activeProbes: nextState.activeProbes)
-        dispatchHooks(state: nextState, events: events)
-    }
-
-    private func dispatchHooks(state: DesktopState, events: [StateEvent]) {
-        let raw = store.hooksRawData()
-        if !didLoadHooks || raw != hooksData {
-            didLoadHooks = true
-            hooksData = raw
-            if let decoded = TimelineStore.decodeHooks(raw) { hooks = decoded }
-        }
-        for match in EventHook.match(hooks: hooks, events: events, state: state, previousState: previousState) {
-            HookRunner.dispatch(hook: match.hook, payload: match.payload, store: store)
-        }
-        previousState = state
+        hookRunner.dispatch(state: nextState, events: events)
     }
 
     private func flushSegment(at now: Date) {

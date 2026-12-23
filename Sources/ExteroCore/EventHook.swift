@@ -18,6 +18,11 @@ public struct EventHook: Codable, Sendable, Equatable, Identifiable {
         token == "*" || token == "stateChanged" || EventKind(rawValue: token) != nil
     }
 
+    public static func hasStateChange(state: DesktopState, previousState: DesktopState?) -> Bool {
+        guard let prev = previousState else { return false }
+        return state.presence != prev.presence || state.audioMode != prev.audioMode || state.place != prev.place
+    }
+
     public static func match(
         hooks: [EventHook],
         events: [StateEvent],
@@ -32,8 +37,7 @@ public struct EventHook: Codable, Sendable, Equatable, Identifiable {
                 out.append((hook, HookPayload(timestamp: event.timestamp, hookId: hook.id, trigger: name, event: event, state: state)))
             }
         }
-        if let prev = previousState,
-           state.presence != prev.presence || state.audioMode != prev.audioMode || state.place != prev.place {
+        if hasStateChange(state: state, previousState: previousState) {
             for hook in hooks where hook.on.contains("stateChanged") {
                 out.append((hook, HookPayload(timestamp: state.timestamp, hookId: hook.id, trigger: "stateChanged", event: nil, state: state)))
             }
@@ -101,9 +105,15 @@ public extension TimelineStore {
         Self.decodeHooks(hooksRawData()) ?? []
     }
 
+    func loadHooksOrThrow() throws -> [EventHook] {
+        guard FileManager.default.fileExists(atPath: hooksURL.path) else { return [] }
+        let data = try Data(contentsOf: hooksURL)
+        return try Self.makeDecoder().decode([EventHook].self, from: data)
+    }
+
     func upsertHook(_ hook: EventHook) throws {
         try withHooksLock {
-            var hooks = try loadHooksUnlockedOrThrow()
+            var hooks = try loadHooksOrThrow()
             if let idx = hooks.firstIndex(where: { $0.id == hook.id }) {
                 hooks[idx] = hook
             } else {
@@ -116,19 +126,13 @@ public extension TimelineStore {
     @discardableResult
     func deleteHook(id: String) throws -> Bool {
         try withHooksLock {
-            var hooks = try loadHooksUnlockedOrThrow()
+            var hooks = try loadHooksOrThrow()
             let before = hooks.count
             hooks.removeAll { $0.id == id }
             guard hooks.count != before else { return false }
             try saveHooksUnlocked(hooks)
             return true
         }
-    }
-
-    private func loadHooksUnlockedOrThrow() throws -> [EventHook] {
-        guard FileManager.default.fileExists(atPath: hooksURL.path) else { return [] }
-        let data = try Data(contentsOf: hooksURL)
-        return try Self.makeDecoder().decode([EventHook].self, from: data)
     }
 
     private func saveHooksUnlocked(_ hooks: [EventHook]) throws {

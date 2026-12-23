@@ -154,6 +154,23 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual((blockedResp["error"] as? [String: Any])?["code"] as? Int, -32602)
     }
 
+    func testListHooksReturnsInternalErrorOnCorruptFile() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("extero-mcp-corrupt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let store = TimelineStore(homeURL: url)
+        let handler = MCPHandler(store: store, version: "0.1.0")
+
+        let emptyText = try callTool(handler, id: 1, name: "extero_list_hooks", args: [:])
+        XCTAssertEqual(emptyText, "[]")
+
+        try "{corrupt json".write(to: store.hooksURL, atomically: true, encoding: .utf8)
+        let errResp = try decode(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extero_list_hooks","arguments":{}}}"#))
+        XCTAssertEqual((errResp["error"] as? [String: Any])?["code"] as? Int, -32603)
+    }
+
     private func decode(_ line: String?) throws -> [String: Any] {
         let unwrapped = try XCTUnwrap(line)
         let data = try XCTUnwrap(unwrapped.data(using: .utf8))

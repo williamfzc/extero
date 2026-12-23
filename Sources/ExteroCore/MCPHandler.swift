@@ -119,7 +119,11 @@ public struct MCPHandler: Sendable {
             return toolJSON(id: id, value: Array(day.events.suffix(limit)))
 
         case "extero_list_hooks":
-            return toolJSON(id: id, value: store.loadHooks())
+            do {
+                return toolJSON(id: id, value: try store.loadHooksOrThrow())
+            } catch {
+                return makeError(id: id, code: -32603, message: error.localizedDescription)
+            }
 
         case "extero_set_hook":
             do {

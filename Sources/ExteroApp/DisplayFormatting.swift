@@ -22,6 +22,7 @@ enum DisplayFormatting {
 
     static func formatCompact(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
+        if total > 0 && total < 60 { return "\(total)s" }
         let h = total / 3600, m = (total % 3600) / 60
         return h > 0 ? "\(h)h\(String(format: "%02d", m))m" : "\(m)m"
     }
@@ -114,5 +115,65 @@ enum DisplayFormatting {
             }
             return true
         }
+    }
+
+    static func filterSegments(_ segments: [TimelineSegment], date: String, app: String?, hour: Int?) -> [TimelineSegment] {
+        segments.filter { seg in
+            if let app, seg.frontmostApp != app { return false }
+            if let hour {
+                let cal = Calendar.current
+                guard let dayStart = DaySummaryBuilder.dateFromString(date, calendar: cal),
+                      let hStart = cal.date(byAdding: .hour, value: hour, to: dayStart),
+                      let hEnd = cal.date(byAdding: .hour, value: 1, to: hStart) else { return false }
+                return seg.end > hStart && seg.start < hEnd
+            }
+            return true
+        }
+    }
+
+    static func shiftDate(_ date: String, by delta: Int, maxDate: String) -> String? {
+        guard let cur = DaySummaryBuilder.dateFromString(date),
+              let next = Calendar.current.date(byAdding: .day, value: delta, to: cur) else { return nil }
+        let str = TimelineStore.dateString(for: next)
+        return str <= maxDate ? str : nil
+    }
+
+    static func appTotals(from segments: [TimelineSegment]) -> [String: Double] {
+        var totals: [String: Double] = [:]
+        for seg in segments where seg.presence != .away && seg.presence != .carrying {
+            if let app = seg.frontmostApp, !app.isEmpty { totals[app, default: 0] += seg.durationSeconds }
+        }
+        return totals
+    }
+
+    static func buildCachedRange(
+        daysCount: Int,
+        store: TimelineStore,
+        live: (date: String, segments: [TimelineSegment], events: [StateEvent]),
+        cachedHistory: inout [String: DaySummary],
+        cachedAppTotals: inout [String: [String: Double]]
+    ) -> RangeSummary {
+        var days: [DaySummary] = []
+        var mergedApps: [String: Double] = [:]
+        for date in DaySummaryBuilder.recentDates(days: daysCount) {
+            let summary: DaySummary
+            let apps: [String: Double]
+            if date == live.date {
+                summary = DaySummaryBuilder.build(date: date, segments: live.segments, events: live.events)
+                apps = appTotals(from: live.segments)
+            } else if let cached = cachedHistory[date], let cachedApps = cachedAppTotals[date] {
+                summary = cached
+                apps = cachedApps
+            } else {
+                let day = store.loadDay(dateString: date)
+                summary = DaySummaryBuilder.build(date: date, segments: day.segments, events: day.events)
+                apps = appTotals(from: day.segments)
+                cachedHistory[date] = summary
+                cachedAppTotals[date] = apps
+            }
+            days.append(summary)
+            for (app, secs) in apps { mergedApps[app, default: 0] += secs }
+        }
+        return DaySummaryBuilder.aggregate(days: days, appTotals: mergedApps)
     }
 }

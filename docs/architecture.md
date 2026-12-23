@@ -19,7 +19,8 @@ StateFusionEngine (ExteroCore — pure Swift, deterministic, zero OS imports)
 TimelineStore (~/.extero, overridable via EXTERO_HOME)
         ├── state.json          (atomic write via rename)
         ├── days/YYYY-MM-DD.jsonl (append-only DayRecord log)
-        └── config.json         (optional thresholds, BLE target, webhook)
+        ├── hooks.json          (agent/user EventHooks, hot-reloaded)
+        └── config.json         (optional thresholds, BLE target, allowHooks)
         │
         ▼
 Outside Faces

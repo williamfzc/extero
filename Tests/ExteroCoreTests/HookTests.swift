@@ -16,6 +16,23 @@ final class HookTests: XCTestCase {
         return TimelineStore(homeURL: url)
     }
 
+    func testHasStateChange() {
+        let base = DesktopState(timestamp: t0, presence: .active, audioMode: .none, place: .deskDocked, idleSeconds: 1, frontmostApp: "Xcode")
+        XCTAssertFalse(EventHook.hasStateChange(state: base, previousState: nil))
+
+        let sameTriplet = DesktopState(timestamp: t0.addingTimeInterval(5), presence: .active, audioMode: .none, place: .deskDocked, idleSeconds: 12, frontmostApp: "Safari")
+        XCTAssertFalse(EventHook.hasStateChange(state: sameTriplet, previousState: base))
+
+        let presenceDiff = DesktopState(timestamp: t0.addingTimeInterval(5), presence: .idle, audioMode: .none, place: .deskDocked)
+        XCTAssertTrue(EventHook.hasStateChange(state: presenceDiff, previousState: base))
+
+        let audioDiff = DesktopState(timestamp: t0.addingTimeInterval(5), presence: .active, audioMode: .micInput, place: .deskDocked)
+        XCTAssertTrue(EventHook.hasStateChange(state: audioDiff, previousState: base))
+
+        let placeDiff = DesktopState(timestamp: t0.addingTimeInterval(5), presence: .active, audioMode: .none, place: .mobile)
+        XCTAssertTrue(EventHook.hasStateChange(state: placeDiff, previousState: base))
+    }
+
     func testEventHookMatchesEventsWildcardAndStateChanged() {
         let hooks = [
             EventHook(id: "exact", on: ["userLeft"], command: "echo left"),
@@ -49,8 +66,9 @@ final class HookTests: XCTestCase {
 
     func testHookStoreCRUDAndCorruptFileThrowsWithoutWiping() throws {
         let store = try makeTempStore()
+        XCTAssertTrue(try store.loadHooksOrThrow().isEmpty)
         try store.upsertHook(EventHook(id: "h1", on: ["userLeft"], command: "echo 1"))
-        XCTAssertEqual(store.loadHooks().count, 1)
+        XCTAssertEqual(try store.loadHooksOrThrow().count, 1)
 
         try store.upsertHook(EventHook(id: "h1", on: ["*"], command: "echo 2"))
         XCTAssertEqual(store.loadHooks().count, 1)
@@ -63,6 +81,7 @@ final class HookTests: XCTestCase {
         let corrupt = "{broken json"
         try corrupt.write(to: store.hooksURL, atomically: true, encoding: .utf8)
         XCTAssertNil(TimelineStore.decodeHooks(store.hooksRawData()))
+        XCTAssertThrowsError(try store.loadHooksOrThrow())
         XCTAssertThrowsError(try store.upsertHook(EventHook(id: "h2", on: ["*"], command: "echo 3")))
         XCTAssertThrowsError(try store.deleteHook(id: "h2"))
         XCTAssertEqual(try String(contentsOf: store.hooksURL, encoding: .utf8), corrupt)

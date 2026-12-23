@@ -68,9 +68,13 @@ public final class BLEProximityProbe: NSObject, SensorProbe, CBCentralManagerDel
         lock.unlock()
 
         mgr.delegate = self
-        queue.async { [weak self, weak mgr] in
-            guard let self, let mgr, mgr.state != .unknown else { return }
-            self.centralManagerDidUpdateState(mgr)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let current = self.central
+            self.lock.unlock()
+            guard let current, current.state != .unknown else { return }
+            self.centralManagerDidUpdateState(current)
         }
     }
 

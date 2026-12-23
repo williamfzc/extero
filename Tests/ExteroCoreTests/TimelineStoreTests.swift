@@ -163,4 +163,35 @@ final class TimelineStoreTests: XCTestCase {
         XCTAssertEqual(buckets[15].duplexSeconds, 1200, accuracy: 0.1)
         XCTAssertEqual(buckets[13].activeSeconds, 0, accuracy: 0.1)
     }
+
+    func testRangeSummaryPreservesAppsOutsideDailyTop8() throws {
+        let store = try makeTempStore()
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let dates = ["2026-12-21", "2026-12-22", "2026-12-23"]
+
+        for (dayIdx, dayNum) in [21, 22, 23].enumerated() {
+            var cursor = cal.date(from: DateComponents(year: 2026, month: 12, day: dayNum, hour: 9))!
+            // 8 unique apps per day at 100s each -> rank #1..#8 on that day
+            for appIdx in 1...8 {
+                let end = cursor.addingTimeInterval(100)
+                try store.append(segment: TimelineSegment(start: cursor, end: end, presence: .active, frontmostApp: "Day\(dayIdx)-App\(appIdx)"))
+                cursor = end
+            }
+            // SteadyApp is 80s per day -> #9 on every single day, but 240s total -> #1 over the range
+            let steadyEnd = cursor.addingTimeInterval(80)
+            try store.append(segment: TimelineSegment(start: cursor, end: steadyEnd, presence: .active, frontmostApp: "SteadyApp"))
+            cursor = steadyEnd
+            // Away segment must still be ignored
+            try store.append(segment: TimelineSegment(start: cursor, end: cursor.addingTimeInterval(500), presence: .away, frontmostApp: "loginwindow"))
+        }
+
+        let range = DaySummaryBuilder.buildRange(dates: dates, store: store)
+        for day in range.days {
+            XCTAssertFalse(day.topApps.contains { $0.app == "SteadyApp" })
+        }
+        XCTAssertEqual(range.topApps.first?.app, "SteadyApp")
+        XCTAssertEqual(range.topApps.first?.seconds ?? 0, 240, accuracy: 0.1)
+        XCTAssertFalse(range.topApps.contains { $0.app == "loginwindow" })
+    }
 }

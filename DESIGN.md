@@ -16,6 +16,7 @@ Both dark and light appearances pair flat monochrome surfaces with `1px` hairlin
 | `railBg` | `#141414` | `#F7F7F7` | Recessed header/footer strips |
 | `surface` | `#242424` | `#FFFFFF` | Subtle active tracks |
 | `surfaceSubtle` | `#2C2C2C` | `#F0F0F0` | Minimal bars and hairline pills |
+| `awayBar` | `#3D3D3D` | `#D4D4D4` | Away/carrying timeline and chart bars distinct from `muted` and `surfaceSubtle` |
 | `ink` | `#EBEBEB` | `#262626` | Primary titles, labels, active bar segments |
 | `muted` | `#9B9B9B` | `#6B6B6B` | Secondary labels and timestamps |
 | `faint` | `#6F6F6F` | `#919191` | Quietest metadata |

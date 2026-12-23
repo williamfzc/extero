@@ -12,10 +12,7 @@ final class DaemonRunner: @unchecked Sendable {
     private let hub: SensorHub
     private var engine: StateFusionEngine
     private var tracker = SegmentTracker(checkpointSeconds: 30)
-    private var hooks: [EventHook] = []
-    private var hooksData: Data?
-    private var didLoadHooks = false
-    private var previousState: DesktopState?
+    private let hookRunner: HookRunner
     private var running = true
     private let lock = NSLock()
     private var signalSources: [DispatchSourceSignal] = []
@@ -26,6 +23,7 @@ final class DaemonRunner: @unchecked Sendable {
         self.interval = max(0.5, intervalOverride ?? loaded.sampleIntervalSeconds)
         self.hub = SensorHub(config: loaded)
         self.engine = StateFusionEngine(bleAwayRSSIThreshold: loaded.bleAwayRSSIThreshold)
+        self.hookRunner = HookRunner(store: store)
     }
 
     func run() {
@@ -97,20 +95,7 @@ final class DaemonRunner: @unchecked Sendable {
             }
         }
 
-        dispatchHooks(state: state, events: events)
-    }
-
-    private func dispatchHooks(state: DesktopState, events: [StateEvent]) {
-        let raw = store.hooksRawData()
-        if !didLoadHooks || raw != hooksData {
-            didLoadHooks = true
-            hooksData = raw
-            if let decoded = TimelineStore.decodeHooks(raw) { hooks = decoded }
-        }
-        for match in EventHook.match(hooks: hooks, events: events, state: state, previousState: previousState) {
-            HookRunner.dispatch(hook: match.hook, payload: match.payload, store: store)
-        }
-        previousState = state
+        hookRunner.dispatch(state: state, events: events)
     }
 
     private func flushActiveSegment(at now: Date) {

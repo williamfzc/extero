@@ -67,7 +67,7 @@ func printUsage() {
       extero status [--json]                Print latest fused DesktopState
       extero timeline [--date YYYY-MM-DD] [--app <name>] [--json]
       extero summary [--date YYYY-MM-DD] [--days <N>] [--json]
-      extero hooks [list|delete <id>] [--json]
+      extero hooks [list|set <id> <triggers> <cmd>|delete <id>] [--json]
       extero mcp                            Run JSON-RPC 2.0 stdio MCP server
       extero --version                      Print version
     """)
@@ -239,20 +239,30 @@ case "summary":
     }
 
 case "hooks":
-    let sub = args.dropFirst().first ?? "list"
+    let rest = args.dropFirst().filter { $0 != "--json" }
+    let sub = rest.first ?? "list"
     switch sub {
-    case "list", "--json":
+    case "list":
         let hooks = store.loadHooks()
         if wantJSON { printJSON(hooks) }
         else if hooks.isEmpty { print("No hooks configured.") }
-        else {
-            for h in hooks { print("  \(h.id)  [\(h.on.joined(separator: ","))]  \(h.command)") }
+        else { for h in hooks { print("  \(h.id)  [\(h.on.joined(separator: ","))]  \(h.command)") } }
+    case "set":
+        guard rest.count >= 4 else { FileHandle.standardError.write(Data("Usage: extero hooks set <id> <triggers> <command...>\n".utf8)); exit(1) }
+        let triggers = rest[2].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        let cmd = rest.dropFirst(3).joined(separator: " ")
+        do {
+            let hook = try EventHook.fromMCPArguments(["id": rest[1], "on": triggers, "command": cmd], allowHooks: store.loadConfig().allowHooks)
+            try store.upsertHook(hook)
+            if wantJSON { printJSON(hook) } else { print("Saved hook \(hook.id) [\(hook.on.joined(separator: ","))]") }
+        } catch {
+            FileHandle.standardError.write(Data("Failed to set hook: \(error.localizedDescription)\n".utf8)); exit(1)
         }
     case "delete":
-        guard args.count >= 3 else { FileHandle.standardError.write(Data("Usage: extero hooks delete <id>\n".utf8)); exit(1) }
+        guard rest.count >= 2 else { FileHandle.standardError.write(Data("Usage: extero hooks delete <id>\n".utf8)); exit(1) }
         do {
-            let ok = try store.deleteHook(id: args[2])
-            print(ok ? "Deleted \(args[2])" : "Not found: \(args[2])")
+            let ok = try store.deleteHook(id: rest[1])
+            print(ok ? "Deleted \(rest[1])" : "Not found: \(rest[1])")
         } catch {
             FileHandle.standardError.write(Data("Failed to delete hook: \(error.localizedDescription)\n".utf8)); exit(1)
         }
